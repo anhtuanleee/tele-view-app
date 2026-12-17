@@ -18,13 +18,13 @@ Metadata sử dụng endpoint cố định từ nhà cung cấp, không follow r
 
 - Giữ hai container, không thêm Chrome/Playwright/Redis/database. CPU/RAM Docker limit không đổi: bot 1.25 CPU/1024 MiB, sidecar 0.5 CPU/512 MiB. Đây là hạn mức, không phải RAM thực tế được cấp sẵn.
 - Khống chế cả fetch, dịch, cache và upload bằng một semaphore; dispatcher giới hạn concurrency, toàn bot tối đa 8 link đang chờ/chạy, 2 mỗi chat; mỗi tin nhắn tối đa 3 link.
-- FFmpeg một luồng và timeout 180 giây; ưu tiên remux nếu video đã tương thích. Input dự kiến tối đa 128 MiB, thời lượng 600 giây, từ chối live, kiểm tra dung lượng đĩa trống 512 MiB trước khi tải và trong progress hooks. HLS, video nhiều stream hoặc extraction chưa có metadata có thể vượt ngưỡng tạm trước khi phát hiện, đây không phải filesystem quota hay hard wall-clock timeout cho mọi extractor.
+- FFmpeg một luồng, không timeout tổng cho transcode (FFMPEG_TIMEOUT=0); ưu tiên remux nếu tương thích. Không giới hạn cứng dung lượng input (MAX_DOWNLOAD_MB=0) hoặc tổng thời gian tải. Chỉ nhận video tối đa 600 giây, không livestream/chuẩn bị phát; kiểm tra lại độ dài bằng ffprobe trước/sau xử lý. Giữ timeout mạng, upload Telegram tối đa khoảng 49 MiB (nén nếu cần), giới hạn 1 job và dự trữ ổ đĩa 512 MiB. Trước khi mã hóa cần chừa thêm chỗ cho output. Guard disk là best effort, không phải filesystem quota: merge nhiều stream/HLS có thể tạm vượt ngưỡng; job chậm có thể chiếm hàng đợi lâu.
 - Album tối đa 10 mục, xử lý nhiều nhất 2 video, thông báo khi bỏ qua.
 - Production tắt cache bằng CACHE_TTL_SECONDS=0; không tạo/mở database SQLite, không lưu URL/file_id/caption. File video là file tạm và được xóa sau khi gửi hoặc lỗi thông thường. Việc gửi lại cùng link cần tải/xử lý lại. Database cũ không tự xóa.
 - Với lỗi 403/429, private, age/region restriction hoặc deleted rõ ràng, dừng fallback download. Không retry lỗi tùy ý; metadata lỗi có thể trả link gốc hoặc thông báo. Một lỗi mạng Telegram có thể được thử lại một lần; không đảm bảo tránh trùng tuyệt đối.
 - ALLOWED_CHAT_IDS vẫn tùy chọn, giới hạn job không thay thế xác thực. Nếu bot công khai, người ngoài có thể gửi request. Không đưa token/cookie hoặc URL có quyền truy cập riêng vào dịch vụ log/third party. Existing legacy extractors chưa qua audit network toàn diện; không coi profile này là sandbox SSRF.
 
-Cấu hình VPS cố định trong compose; có thể điều chỉnh qua PR/thay compose sau khi đo, không nhất thiết nên tăng mọi limit. Với local Bot API muốn xử lý file lớn, cần điều chỉnh các budget riêng (không tự động dùng 2GB trên VPS này).
+Cấu hình VPS cố định trong compose; có thể điều chỉnh qua PR/thay compose sau khi đo, không nhất thiết nên tăng mọi limit. Local Bot API có giới hạn upload riêng, không tự động triển khai trên VPS này. MAX_DOWNLOAD_MB/FFMPEG_TIMEOUT chỉ áp dụng giới hạn nếu giá trị khác 0 ở môi trường tự cấu hình.
 
 ## Đo RAM thật
 

@@ -11,10 +11,10 @@ services:
       MAX_JOBS: "1"
       MAX_PENDING_JOBS: "8"
       MAX_PER_CHAT_PENDING: "2"
-      MAX_DOWNLOAD_MB: "128"
+      MAX_DOWNLOAD_MB: "0" # no fixed input file-size cap
       MAX_VIDEO_SECONDS: "600"
       FFMPEG_THREADS: "1"
-      FFMPEG_TIMEOUT: "180"
+      FFMPEG_TIMEOUT: "0" # no total transcode-time cap
       MIN_FREE_MB: "512"
       CACHE_TTL_SECONDS: "0" # production: do not persist video file IDs, URLs or captions
       MAX_ALBUM_VIDEOS: "2"

@@ -30,10 +30,10 @@ class Config:
     pot_provider_url: str | None
     max_pending_jobs: int = 8
     max_per_chat_pending: int = 2
-    max_download_mb: int = 128
+    max_download_mb: int = 0  # 0 disables the per-video download size cap
     max_video_seconds: int = 600
     ffmpeg_threads: int = 1
-    ffmpeg_timeout: int = 180
+    ffmpeg_timeout: int = 0  # 0 disables the total transcode timeout
     min_free_mb: int = 512
     cache_ttl_seconds: int = 0
     max_album_videos: int = 2
@@ -93,10 +93,10 @@ def load_config() -> Config:
         pot_provider_url=os.getenv("YT_POT_URL") or "http://127.0.0.1:4416",
         max_pending_jobs=env_int("MAX_PENDING_JOBS", 8, 1, 64),
         max_per_chat_pending=env_int("MAX_PER_CHAT_PENDING", 2, 1, 16),
-        max_download_mb=env_int("MAX_DOWNLOAD_MB", 128, 16, 2048),
+        max_download_mb=env_int("MAX_DOWNLOAD_MB", 0, 0, 2048),
         max_video_seconds=env_int("MAX_VIDEO_SECONDS", 600, 30, 7200),
         ffmpeg_threads=env_int("FFMPEG_THREADS", 1, 1, 8),
-        ffmpeg_timeout=env_int("FFMPEG_TIMEOUT", 180, 30, 1800),
+        ffmpeg_timeout=env_int("FFMPEG_TIMEOUT", 0, 0, 1800),
         min_free_mb=env_int("MIN_FREE_MB", 512, 128, 16384),
         cache_ttl_seconds=env_int("CACHE_TTL_SECONDS", 0, 0, 86400),
         max_album_videos=env_int("MAX_ALBUM_VIDEOS", 2, 1, 10),

@@ -20,6 +20,10 @@ class MediaErrors(unittest.TestCase):
             ("Requested format is not available", "format_unavailable", False),
             ("no video in this post", "no_video", False),
             ("TeleView_limit: download budget exceeded", "limit", False),
+            ("TeleView_limit: duration", "duration_limit", False),
+            ("TeleView_limit: livestream", "livestream", False),
+            ("TeleView_limit: disk_space", "disk_space", False),
+            ("TeleView_limit: download_size", "download_size", False),
             ("connection timed out", "network", False),
         ]
         for message, code, fallback in cases:

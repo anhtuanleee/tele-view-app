@@ -63,6 +63,16 @@ RULES = (
 def explain_error(error: str) -> VideoError:
     lowered = error.lower()
     if "teleview_limit:" in lowered:
+        # Only these internal markers produce specific user-facing messages.
+        # Extractor text itself may contain sensitive URLs or headers.
+        for marker, code, message in (
+            ("livestream", "livestream", "Bot không hỗ trợ livestream hoặc video chưa phát."),
+            ("duration", "duration_limit", "Video dài hơn thời lượng tối đa cho phép."),
+            ("download_size", "download_size", "Video vượt giới hạn dung lượng tải xuống đang cấu hình."),
+            ("disk_space", "disk_space", "VPS không còn đủ dung lượng trống để xử lý video."),
+        ):
+            if f"teleview_limit: {marker}" in lowered:
+                return VideoError(message, limit=True, code=code)
         return VideoError("Video vượt ngân sách xử lý của VPS.", limit=True, code="limit")
     for code, needles, reason, blocked, no_video in RULES:
         if any(n in lowered for n in needles):
