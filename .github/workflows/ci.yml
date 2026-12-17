@@ -1,0 +1,44 @@
+name: TeleView CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: teleview-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  arm64-build-and-test:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Validate production Compose
+        env:
+          BOT_TOKEN: "0:CI_TEST_ONLY"
+        run: docker compose -f compose.dokploy.yml config --quiet
+      - name: Build production image (ARM64)
+        run: docker build --progress=plain -f Dockerfile.dokploy -t teleview-ci .
+      - name: Unit and integration tests (no network, no token)
+        run: >
+          docker run --rm --network none
+          --entrypoint /app/.venv/bin/python
+          -v "$GITHUB_WORKSPACE/tests:/tests:ro"
+          teleview-ci -m unittest discover -s /tests -v
+      - name: Verify runtime
+        run: |
+          docker run --rm --network none --entrypoint /bin/sh teleview-ci -ec '
+            test "$(id -u)" = 10001
+            ffmpeg -version
+            deno --version
+            /app/.venv/bin/yt-dlp --version
+          '

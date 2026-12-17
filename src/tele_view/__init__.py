@@ -29,6 +29,7 @@ from .config import Config, load_config
 from .health import Health
 from .links import PLATFORM_LABELS, PREVIEW_ONLY, classify, expected_media, extract_urls
 from .post import Post
+from .media_errors import public_challenge_fallback
 from .translate import Translation, translate
 
 log = logging.getLogger("tele_view")
@@ -36,7 +37,7 @@ log = logging.getLogger("tele_view")
 HELP = (
     "👋 Thêm tao vào group hoặc gửi link trực tiếp.\n\n"
     "• <b>TikTok, Facebook, Instagram, Threads, X, Reddit, Douyin, YouTube Shorts</b>: "
-    "tao tải video về và gửi lại để xem ngay trong chat.\n"
+    "tao tải video khi nền tảng cho phép; nếu không tải được, có thể chỉ trả preview công khai hoặc link gốc.\n"
     "• <b>YouTube thường, Vimeo, Spotify, SoundCloud:</b> tiêu đề, ảnh bìa, link gốc.\n"
     "• <b>Bluesky:</b> bài công khai, chữ, ảnh và số tương tác.\n"
     "• Link ngoài danh sách: bỏ qua."
@@ -266,7 +267,27 @@ class TeleView:
         try:
             await self.send_video(message, url, label)
         except video.VideoError as e:
-            if e.blocked:
+            # A sign-in/bot challenge does not by itself establish privacy or age status.
+            # The official YouTube preview may still be available, but never retry an
+            # alternate media extractor for a blocked request.
+            if public_challenge_fallback(kind, e):
+                if kind == "youtube":
+                    post = await public_preview.fetch(kind, url)
+                    if post is not None:
+                        post.note = f"{e}\n{post.note}"
+                        await self.send_public_preview(message, url, label, post)
+                        return
+                # Instagram embed access is not a media download API. If the video
+                # cannot be fetched, return source only instead of scraping around
+                # the login check or guessing that a post is age-restricted.
+                await message.answer(
+                    f"⚠️ <b>{escape(label)} — chưa tải được video</b>\n"
+                    f"{escape(str(e))}\n"
+                    f'<a href="{escape(url)}">Mở link gốc</a> để xem nếu có quyền truy cập.',
+                    link_preview_options=LinkPreviewOptions(is_disabled=True),
+                )
+                return
+            if e.blocked or e.limit:
                 raise
             if kind == "youtube":
                 post = await public_preview.fetch(kind, url)
@@ -274,8 +295,6 @@ class TeleView:
                     post.note = f"{e}\n{post.note}"
                     await self.send_public_preview(message, url, label, post)
                     return
-            if e.limit:
-                raise
             if post_first:
                 # the post couldn't be read either, so "no video" would mislead: it's missing or private
                 if e.no_video:

@@ -1,0 +1,73 @@
+"""Conservative classification of extractor messages, not proof of access rights."""
+
+
+class VideoError(Exception):
+    """A failure whose message is safe to show users as is."""
+
+    def __init__(self, message: str, no_video: bool = False, *, blocked: bool = False,
+                 limit: bool = False, code: str = "unknown"):
+        super().__init__(message)
+        self.no_video = no_video
+        self.blocked = blocked
+        self.limit = limit
+        self.code = code
+
+
+# Specific access restrictions must win over generic login/bot-check wording.
+# Do not conflate a server-side challenge or extractor failure with a deleted post.
+RULES = (
+    ("age_restricted", ("age-restricted", "age restricted", "age restriction",
+                       "confirm your age", "verify your age", "age verification",
+                       "comfortable for some audiences", "inappropriate for some users",
+                       "over 18", "at least 18", "under 18"),
+     "Nền tảng báo nội dung bị giới hạn độ tuổi. Hãy mở link gốc bằng tài khoản đủ điều kiện.", True, False),
+    ("private", ("private video", "video is private", "private account", "account is private",
+                 "private post", "post is private", "permission to view", "not authorized to view",
+                 "members-only", "members only", "subscriber-only", "subscribers only"),
+     "Nội dung riêng tư hoặc cần quyền truy cập.", True, False),
+    ("geo_restricted", ("not available in your country", "not available in your region",
+                        "geo restrict", "geo-restrict", "blocked in your country"),
+     "Nền tảng báo giới hạn theo khu vực.", True, False),
+    ("removed", ("has been removed", "has been deleted", "video was removed", "video was deleted",
+                 "post was deleted", "does not exist"),
+     "Nền tảng báo nội dung đã bị xoá hoặc không tồn tại.", True, False),
+    ("rate_limited", ("http error 429", "http status 429", "status code 429",
+                      "too many requests", "rate-limit", "rate limit"),
+     "Nền tảng đang giới hạn số request. Thử lại sau.", True, False),
+    ("access_denied", ("http error 403", "http status 403", "status code 403",
+                       "ip address is blocked", "access denied", "forbidden"),
+     "Nền tảng từ chối truy cập từ máy chủ. Chưa xác định được nguyên nhân.", True, False),
+    ("restricted", ("private", "inappropriate"),
+     "Nền tảng báo nội dung bị hạn chế truy cập.", True, False),
+    ("bot_check", ("not a bot", "not a robot", "bot detection", "captcha", "automated requests"),
+     "Nền tảng yêu cầu xác minh chống bot. Chưa thể kết luận video bị giới hạn tuổi hay riêng tư.", True, False),
+    ("unavailable", ("http error 404", "http status 404", "status code 404",
+                     "not available", "unavailable", "unviewable"),
+     "Không truy cập được nội dung. Có thể đã xoá, bị hạn chế hoặc tạm thời không khả dụng.", True, False),
+    ("login_required", ("login", "log in", "sign in", "sign-in", "log-in", "cookies", "authentication required"),
+     "Nền tảng yêu cầu đăng nhập hoặc phiên truy cập hợp lệ. Chưa xác định có giới hạn độ tuổi hay không.", True, False),
+    ("unsupported", ("unsupported url", "playlist type is unviewable"),
+     "Link này chưa được hỗ trợ.", True, False),
+    ("extractor", ("failed to extract any player response", "no video formats", "cannot parse data",
+                   "unable to extract", "status code"),
+     "Không lấy được dữ liệu video từ nền tảng. Có thể trình trích xuất đang gặp lỗi.", False, False),
+    ("no_video", ("no video could be found", "there's no video", "no video in this post", "no media found"),
+     "Không tìm thấy video trong bài này.", False, True),
+    ("network", ("timed out", "timeout", "connection", "network", "temporary failure"),
+     "Không kết nối được tới nền tảng. Thử lại sau.", False, False),
+)
+
+
+def explain_error(error: str) -> VideoError:
+    lowered = error.lower()
+    if "teleview_limit:" in lowered:
+        return VideoError("Video vượt ngân sách xử lý của VPS.", limit=True, code="limit")
+    for code, needles, reason, blocked, no_video in RULES:
+        if any(n in lowered for n in needles):
+            return VideoError(reason, no_video, blocked=blocked, code=code)
+    return VideoError("Không tải được video từ link này.")
+
+
+def public_challenge_fallback(kind: str, error: VideoError) -> bool:
+    """An ordinary public link/official preview, never an alternative media download."""
+    return kind in ("youtube", "instagram") and error.code in ("bot_check", "login_required") and not error.limit

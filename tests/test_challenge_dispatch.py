@@ -1,0 +1,67 @@
+import unittest
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
+
+from tele_view import TeleView, video
+from tele_view.media_errors import explain_error
+from tele_view.post import Post
+
+
+class ChallengeDispatch(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.app = object.__new__(TeleView)
+        self.app.cache = SimpleNamespace(get=Mock(return_value=None))
+        self.app.send_video = AsyncMock()
+        self.app.send_public_preview = AsyncMock()
+        self.app.fetch_post = AsyncMock()
+        self.message = SimpleNamespace(answer=AsyncMock())
+
+    async def test_shorts_bot_challenge_returns_only_preview(self):
+        url = "https://www.youtube.com/shorts/abcdefghijk"
+        self.app.send_video.side_effect = explain_error("Sign in to confirm you're not a bot")
+        post = Post(text="Public clip", note="Bản xem trước")
+        with patch("tele_view.public_preview.fetch", AsyncMock(return_value=post)) as fetch:
+            await self.app.send_social(self.message, url, "youtube")
+        fetch.assert_awaited_once_with("youtube", url)
+        self.app.send_public_preview.assert_awaited_once()
+        self.app.send_video.assert_awaited_once()
+        self.app.fetch_post.assert_not_awaited()
+        self.message.answer.assert_not_awaited()
+
+    async def test_shorts_preview_unavailable_returns_source(self):
+        self.app.send_video.side_effect = explain_error("Sign in to confirm you're not a bot")
+        with patch("tele_view.public_preview.fetch", AsyncMock(return_value=None)):
+            await self.app.send_social(self.message, "https://www.youtube.com/shorts/abcdefghijk", "youtube")
+        self.message.answer.assert_awaited_once()
+        self.assertIn("Mở link gốc", self.message.answer.await_args.args[0])
+        self.app.send_public_preview.assert_not_awaited()
+        self.app.fetch_post.assert_not_awaited()
+
+    async def test_instagram_login_returns_source(self):
+        self.app.send_video.side_effect = explain_error("Login required")
+        with patch("tele_view.public_preview.fetch", AsyncMock()) as fetch:
+            await self.app.send_social(self.message, "https://www.instagram.com/reel/abc/", "instagram")
+        fetch.assert_not_awaited()
+        self.app.fetch_post.assert_not_awaited()
+        self.message.answer.assert_awaited_once()
+        self.assertTrue(self.message.answer.await_args.kwargs["link_preview_options"].is_disabled)
+
+    async def test_no_fallback_for_actual_restrictions(self):
+        for kind, url in (("youtube", "https://www.youtube.com/shorts/abcdefghijk"),
+                          ("instagram", "https://www.instagram.com/reel/abc/")):
+            for reason in ("confirm your age", "private video", "HTTP Error 429", "HTTP Error 403"):
+                self.app.send_video.side_effect = explain_error(reason)
+                with self.subTest(kind=kind, reason=reason), patch("tele_view.public_preview.fetch", AsyncMock()) as fetch:
+                    with self.assertRaises(video.VideoError):
+                        await self.app.send_social(self.message, url, kind)
+                    fetch.assert_not_awaited()
+        self.app.fetch_post.assert_not_awaited()
+        self.message.answer.assert_not_awaited()
+
+    def test_logger_keeps_specific_access_reason(self):
+        logger = video._YdlLogger()
+        logger.warning("Sign in to confirm you are not a bot")
+        self.assertEqual(logger.challenge.code, "bot_check")
+        logger.warning("Confirm your age")
+        logger.warning("Login required")
+        self.assertEqual(logger.challenge.code, "age_restricted")
