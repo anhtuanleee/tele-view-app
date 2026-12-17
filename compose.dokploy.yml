@@ -7,7 +7,7 @@ services:
     restart: unless-stopped
     environment:
       BOT_TOKEN: "${BOT_TOKEN:?Set BOT_TOKEN in Dokploy Environment}"
-      ALLOWED_CHAT_IDS: "${ALLOWED_CHAT_IDS:?Set at least one approved Telegram chat ID}"
+      ALLOWED_CHAT_IDS: "${ALLOWED_CHAT_IDS:-}"
       MAX_JOBS: "1"
       DATA_DIR: /app/data
       PORT: "8080"

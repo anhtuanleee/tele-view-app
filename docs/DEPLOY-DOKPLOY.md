@@ -31,7 +31,7 @@ Nếu đã đổi tên service thì dùng tên thực tế. Không reset Swarm, 
 
 - Tạo hoặc lấy token bot từ @BotFather. Không ghi token vào GitHub, log, screenshot hoặc chat.
 - Nếu bot đang chạy tại máy local/Render/VPS khác, dừng instance cũ trước khi deploy. Mỗi token chỉ có một poller.
-- Dùng `ALLOWED_CHAT_IDS` với ID chat thật (số nguyên, group/supergroup thường là số âm). Danh sách nhiều chat phân cách dấu phẩy. Source hiện chỉ dùng allowlist để giới hạn xử lý link; lệnh /start vẫn có thể trả hướng dẫn.
+- Tùy chọn: đặt `ALLOWED_CHAT_IDS` nếu muốn giới hạn xử lý link (số nguyên, group/supergroup thường là số âm; nhiều chat phân cách dấu phẩy). Nếu bỏ qua hoặc để trống, bot xử lý link từ mọi chat mà nó nhận được, nên người lạ có thể dùng tài nguyên VPS. Lệnh /start vẫn có thể trả hướng dẫn.
 - Nếu chưa có ID, nhắn bot từ đúng chat rồi xem ID trong một công cụ quản trị Telegram đáng tin cậy hoặc gọi getUpdates khi bot chưa chạy ở nơi nào. Không gửi token cho dịch vụ lạ.
 - Chỉ cần hỗ trợ link trong group thì dùng BotFather /setprivacy → Disable, và kiểm tra bot nhận message trong group thử nghiệm. Không cấp admin nếu không cần.
 - Không khai báo dữ liệu cookie hay tài khoản mạng xã hội từ đầu. Chỉ thử các nội dung công khai mà mình có quyền truy cập và sử dụng.
@@ -47,11 +47,10 @@ Nếu đã đổi tên service thì dùng tên thực tế. Không reset Swarm, 
 
 ```dotenv
 BOT_TOKEN=TOKEN_THAT_TU_BOTFATHER
-ALLOWED_CHAT_IDS=ID_CHAT_THAT
 TRANSLATE_TO=vi
 ```
 
-Có thể để `TRANSLATE_TO=` nếu không cần dịch. Compose yêu cầu hai biến đầu không được rỗng và cố định MAX_JOBS=1 cho VPS này. Không khai báo thêm BOT_API_URL hoặc COOKIES_FILE ở bản deploy đầu tiên; không dùng local Bot API 2GB.
+Có thể để `TRANSLATE_TO=` nếu không cần dịch. Compose chỉ yêu cầu BOT_TOKEN không được rỗng và cố định MAX_JOBS=1 cho VPS này. ALLOWED_CHAT_IDS không bắt buộc. Không khai báo thêm BOT_API_URL hoặc COOKIES_FILE ở bản deploy đầu tiên; không dùng local Bot API 2GB.
 7. Không thêm domain, port mapping hoặc replica thứ hai. Tắt auto deployment ở lần đầu nếu UI có lựa chọn, tránh tự build khi push liên tục.
 8. Save → Deploy → xem deployment log cho tới khi build xong và cả hai containers chạy.
 
@@ -97,7 +96,7 @@ Test theo thứ tự:
 1. /start ở chat đã cho phép.
 2. Một link công khai ngắn của TikTok hoặc nguồn khác mày có quyền xem, xác nhận bot trả video/ảnh.
 3. Gửi lại cùng link video, kiểm tra cache trả nhanh. Gửi link thông thường không hỗ trợ: bot bỏ qua.
-4. Thử một chat chưa có allowlist: link không được xử lý (lệnh /start có thể vẫn có trả lời).
+4. Nếu đã đặt ALLOWED_CHAT_IDS, thử chat ngoài danh sách: link không được xử lý. Nếu để trống, link từ mọi chat bot nhận được đều có thể được xử lý.
 5. Thử lần lượt các nền tảng cần dùng, bao gồm Shorts; không coi lỗi riêng của nền tảng là lỗi Docker.
 6. Redeploy khi không có job chạy; kiểm tra cache và trạng thái.
 
@@ -105,10 +104,10 @@ Test theo thứ tự:
 
 | Triệu chứng | Kiểm tra / xử lý |
 |---|---|
-| Missing BOT_TOKEN/ALLOWED_CHAT_IDS | Environment service; lưu rồi redeploy; không bỏ allowlist. |
+| Missing BOT_TOKEN | Environment service; điền token, lưu rồi redeploy. ALLOWED_CHAT_IDS là tùy chọn. |
 | Conflict / terminated by other getUpdates | Dừng bot ở nơi cũ hoặc instance trùng token. Kiểm tra webhook cũ nếu cần chuyển từ webhook sang polling. |
 | Unauthorized | Token sai/bị revoke, thay token đúng qua Dokploy; không paste token vào log. |
-| Bot chạy nhưng không trả lời group | Kiểm tra đúng chat ID, privacy mode, link dạng hỗ trợ. |
+| Bot chạy nhưng không trả lời group | Nếu có allowlist, kiểm tra đúng chat ID; kiểm tra privacy mode và link dạng hỗ trợ. |
 | No matching manifest / exec format error | Kiểm tra `uname -m`; image và tag phải có linux/arm64. Không ép amd64 hoặc cài Docker lần nữa. |
 | uv sync/dependency build fail | Xem tên package và lỗi network/wheel cụ thể. Giữ lockfile; không xóa hoặc nâng hàng loạt chỉ để thử. |
 | Permission denied /app/data | Kiểm tra UID 10001 và quyền volume. Nếu migrate volume cũ, backup trước khi đổi ownership; không chmod 777. |
