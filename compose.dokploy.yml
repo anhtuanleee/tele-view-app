@@ -1,0 +1,64 @@
+services:
+  bot:
+    build:
+      context: .
+      dockerfile: Dockerfile.dokploy
+    init: true
+    restart: unless-stopped
+    environment:
+      BOT_TOKEN: "${BOT_TOKEN:?Set BOT_TOKEN in Dokploy Environment}"
+      ALLOWED_CHAT_IDS: "${ALLOWED_CHAT_IDS:?Set at least one approved Telegram chat ID}"
+      MAX_JOBS: "1"
+      DATA_DIR: /app/data
+      PORT: "8080"
+      TRANSLATE_TO: "${TRANSLATE_TO-vi}"
+      YT_POT_URL: http://bgutil-provider:4416
+    volumes:
+      - teleview-data:/app/data
+    depends_on:
+      - bgutil-provider
+    cpus: 1.25
+    mem_limit: 1024m
+    mem_reservation: 256m
+    pids_limit: 192
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 30s
+    healthcheck:
+      test:
+        - CMD
+        - /app/.venv/bin/python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=4).close()"
+      interval: 45s
+      timeout: 6s
+      retries: 3
+      start_period: 90s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  bgutil-provider:
+    image: brainicism/bgutil-ytdlp-pot-provider:2.0.2
+    init: true
+    restart: unless-stopped
+    cpus: 0.5
+    mem_limit: 512m
+    mem_reservation: 128m
+    pids_limit: 128
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  teleview-data:
