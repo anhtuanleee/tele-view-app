@@ -76,7 +76,7 @@ Cứ 60 giây bot gọi thử Telegram một lần. Nếu mất kết nối quá
 - **Dịch**: caption và nội dung bài không phải tiếng Việt sẽ được dịch, bản gốc giữ trong khung thu gọn. Bot dùng endpoint miễn phí, không chính thức của Google Translate (không cần key), nên có thể ngừng chạy bất cứ lúc nào; khi đó bot chỉ hiện bản gốc. Đặt `TRANSLATE_TO` thành mã ngôn ngữ khác, hoặc để trống để tắt dịch.
 - Khi link lỗi, bot trả lời kèm lý do ngắn (giới hạn khu vực, riêng tư, đã xoá, không có video…). Lỗi chi tiết của yt-dlp chỉ ghi vào log.
 - Các nền tảng hay đổi cơ chế chống tải. Khi bị lỗi thì cập nhật yt-dlp trước: `uv lock --upgrade-package yt-dlp && uv sync`.
-- Kết quả được cache 1 giờ mặc định (cấu hình CACHE_TTL_SECONDS) theo URL (`data/cache.sqlite3`), nên gửi lại cùng link sẽ có kết quả ngay.
+- Mặc định tắt cache URL/file_id (CACHE_TTL_SECONDS=0) và cố định tắt trong Dokploy. Video chỉ là file tạm, không lưu vào database; gửi lại cùng link phải tải lại.
 
 ## Cấu trúc
 

@@ -35,8 +35,7 @@ YouTube oEmbed là metadata/preview, không phải API tải MP4. Instagram oEmb
 Không thể bảo đảm mọi Shorts/Reels công khai đều tải được trên IP datacenter.
 Nội dung giới hạn tuổi thật vẫn cần người xem đủ điều kiện và có quyền truy cập tại nguồn.
 Phân loại lỗi dựa trên thông báo extractor, có thể sai khi nền tảng đổi wording; không phải phép kiểm tra quyền.
-Mặc định cache của bot vẫn giữ file ID một giờ; nếu muốn kiểm tra mỗi lần thay vì dùng cache, đặt
-`CACHE_TTL_SECONDS=0` trong Dokploy Environment rồi deploy.
+Production đặt cố định CACHE_TTL_SECONDS=0; mỗi lần gửi sẽ tải lại. Không tạo/mở cache.sqlite3, không lưu file ID, URL, caption vào database.
 
 Tài liệu:
 - YouTube age restrictions: https://support.google.com/youtube/answer/2802167
@@ -67,7 +66,7 @@ CI cũng không test khởi động PostgreSQL/Dokploy hoặc sidecar kết nố
 
 - Gửi một Shorts công khai có thể xem khi signed-out, một Reels công khai, 
   một link không tồn tại và nếu có một link đang bị giới hạn quyền để test lỗi.
-- Gửi mỗi link lần đầu, hoặc tắt cache nếu cần, chờ xong rồi gửi link tiếp theo.
+- Gửi từng link và chờ xong rồi gửi link tiếp theo; production không dùng cache.
 - So sánh full video / public preview / chỉ source / lỗi. Không coi preview là tải video thành công.
 - Dokploy Logs hoặc chạy (tên container có thể đổi):
 
@@ -107,3 +106,22 @@ container đã đổi, dùng tên mới từ docker ps. Không công khai log nh
 Healthcheck BGUtil chỉ kiểm tra /ping nội bộ, không gọi tạo token, không mở port.
 Healthy không có nghĩa là YouTube cho phép tải. CI kiểm tra codec bằng clip tổng hợp
 được tạo bằng FFmpeg, không kiểm tra thành công truy cập YouTube từ VPS.
+
+
+## Không lưu video/cache tại VPS
+
+Video được tải vào TemporaryDirectory, upload Telegram và thư mục tạm được dọn
+khi xử lý kết thúc hoặc phát sinh exception thông thường. Nếu container bị kill
+đột ngột, file tạm có thể còn trong volume; kiểm tra riêng, không xóa cả volume.
+Cache cũ chỉ có URL, file ID Telegram và caption, không có dữ liệu MP4.
+
+Sau khi deploy phiên bản này và xác nhận CACHE_TTL_SECONDS=0, nếu muốn xóa
+database cache cũ (chỉ xóa cache TeleView, không xóa database Dokploy/ứng dụng khác):
+
+```bash
+sudo docker exec tele-view-app-telegrambot-l0ohku-bot-1 printenv CACHE_TTL_SECONDS
+sudo docker exec tele-view-app-telegrambot-l0ohku-bot-1 rm -f -- /app/data/cache.sqlite3
+```
+
+Chỉ chạy lệnh xóa nếu lệnh đầu trả 0 và container đã deploy bản mới. Video
+đã gửi vào Telegram vẫn tồn tại ở Telegram theo chính sách của Telegram.

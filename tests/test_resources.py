@@ -25,6 +25,7 @@ class ResourceTests(unittest.TestCase):
             config = load_config()
             self.assertFalse(config.allowed_chat_ids)
             self.assertEqual(config.max_jobs, 1)
+            self.assertEqual(config.cache_ttl_seconds, 0)
             self.assertEqual(config.max_pending_jobs, 8)
             self.assertEqual(config.max_download_mb, 128)
             self.assertEqual(config.max_per_chat_pending, 2)
@@ -44,11 +45,25 @@ class ResourceTests(unittest.TestCase):
             c._db.commit()
             self.assertIsNone(c.get("a"))
             c._db.close()
-            off = Cache(path, ttl_seconds=0)
-            off.put("b", "video", "id")
-            self.assertIsNone(off.get("b"))
-            self.assertEqual(off._db.execute("SELECT count(*) FROM cache").fetchone()[0], 0)
-            off._db.close()
+            before = path.read_bytes()
+            with patch("tele_view.cache.sqlite3.connect") as connect:
+                off = Cache(path, ttl_seconds=0)
+                self.assertIsNone(off._db)
+                off.put("b", "video", "id")
+                self.assertIsNone(off.get("b"))
+                connect.assert_not_called()
+            self.assertEqual(before, path.read_bytes())
+
+    def test_default_cache_never_creates_database(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "new.sqlite3"
+            with patch("tele_view.cache.sqlite3.connect") as connect:
+                cache = Cache(path)
+                cache.put("url", "video", "telegram-id", "caption")
+                self.assertIsNone(cache.get("url"))
+                connect.assert_not_called()
+            self.assertFalse(path.exists())
+
 
 
 if __name__ == "__main__":

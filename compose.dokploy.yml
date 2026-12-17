@@ -16,7 +16,7 @@ services:
       FFMPEG_THREADS: "1"
       FFMPEG_TIMEOUT: "180"
       MIN_FREE_MB: "512"
-      CACHE_TTL_SECONDS: "${CACHE_TTL_SECONDS:-3600}"
+      CACHE_TTL_SECONDS: "0" # production: do not persist video file IDs, URLs or captions
       MAX_ALBUM_VIDEOS: "2"
       DATA_DIR: /app/data
       PORT: "8080"
