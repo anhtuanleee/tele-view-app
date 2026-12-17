@@ -1,6 +1,5 @@
 import json
 import logging
-import re
 import shutil
 import subprocess
 import time
@@ -11,11 +10,23 @@ from urllib.parse import urlparse
 import yt_dlp
 
 from .config import Config
-from .links import is_youtube
+from .links import classify, is_youtube
 from .limits import reject_info
 from .media_errors import VideoError, explain_error as _explain
 
 log = logging.getLogger(__name__)
+
+# Prefer a single H.264/AAC MP4 (no merge or re-encoding), then separate
+# compatible streams, then other video+audio formats. Bound both dimensions
+# so landscape and portrait Shorts can reach 720p without selecting 4K.
+# This selects formats already offered by the extractor; it does not change
+# player clients, authentication, permissions, or access restrictions.
+SHORTS_FORMAT = (
+    "b[ext=mp4][vcodec^=avc1][acodec^=mp4a][width<=1280][height<=1280]/"
+    "bv[ext=mp4][vcodec^=avc1][width<=1280][height<=1280]+ba[ext=m4a]/"
+    "b[width<=1280][height<=1280]/"
+    "bv[width<=1280][height<=1280]+ba"
+)
 
 
 @dataclass
@@ -76,6 +87,10 @@ def _ydl_opts(cfg: Config, workdir: Path, url: str) -> dict:
         "max_filesize": cfg.max_download_mb * 1024 * 1024,
         "js_runtimes": {"deno": {}, "node": {}, "bun": {}},
     }
+    if classify(url) == "youtube":
+        opts["format"] = SHORTS_FORMAT
+        # H.264/AAC are preferred before expensive AV1/VP9 transcoding.
+        opts["format_sort"] = ["res:720", "vcodec:h264", "acodec:aac", "ext:mp4:m4a"]
     if cfg.cookies_file:
         opts["cookiefile"] = cfg.cookies_file
     if cfg.cookies_from_browser:
@@ -111,7 +126,7 @@ def _ffmpeg(args: list[str], cfg: Config) -> None:
 
 
 def _make_telegram_friendly(src: Path, cfg: Config) -> Path:
-    """Ensure H.264/HEVC mp4 with faststart (streamable in Telegram) and under the upload limit."""
+    """Ensure H.264/AAC MP4 with faststart for Telegram playback and respect the upload limit."""
     max_bytes = cfg.max_upload_bytes
     info = _probe(src)
     vstream = next((s for s in info["streams"] if s.get("codec_type") == "video"), None)
@@ -124,8 +139,10 @@ def _make_telegram_friendly(src: Path, cfg: Config) -> Path:
         raise VideoError("Video vượt ngân sách xử lý của VPS.", limit=True)
     dst = src.with_name(src.stem + ".tg.mp4")
 
-    if vstream.get("codec_name") in ("h264", "hevc") and size <= max_bytes:
-        _ffmpeg(["-i", str(src), "-c", "copy", "-movflags", "+faststart", str(dst)], cfg)
+    audio = [s for s in info["streams"] if s.get("codec_type") == "audio"]
+    if (vstream.get("codec_name") == "h264" and size <= max_bytes
+            and all(s.get("codec_name") == "aac" for s in audio)):
+        _ffmpeg(["-i", str(src), "-map", "0:v:0", "-map", "0:a:0?", "-c", "copy", "-movflags", "+faststart", str(dst)], cfg)
         if dst.stat().st_size > max_bytes:
             raise VideoError("Video vượt giới hạn upload.", limit=True)
         return dst
@@ -139,7 +156,11 @@ def _make_telegram_friendly(src: Path, cfg: Config) -> Path:
     video_kbps = min(video_kbps, 2500)
     _ffmpeg([
         "-i", str(src),
-        "-vf", "scale=-2:'min(720,ih)'",
+        "-map", "0:v:0", "-map", "0:a:0?",
+        "-vf", "scale=w='if(gte(iw,ih),min(1280,iw),min(720,iw))':"
+               "h='if(gte(iw,ih),min(720,ih),min(1280,ih))':"
+               "force_original_aspect_ratio=decrease:force_divisible_by=2",
+        "-pix_fmt", "yuv420p",
         "-c:v", "libx264", "-threads", str(cfg.ffmpeg_threads), "-preset", "veryfast",
         "-b:v", f"{video_kbps}k", "-maxrate", f"{video_kbps}k", "-bufsize", f"{video_kbps * 2}k",
         "-c:a", "aac", "-b:a", f"{audio_kbps}k",
@@ -152,8 +173,10 @@ def _make_telegram_friendly(src: Path, cfg: Config) -> Path:
 
 def download(url: str, cfg: Config, workdir: Path) -> Video:
     """Blocking: run via asyncio.to_thread."""
-    if is_youtube(url) and (m := re.search(r"/shorts/([a-zA-Z0-9_-]+)", urlparse(url).path, re.I)):
-        url = f"https://www.youtube.com/shorts/{m.group(1)}"
+    if classify(url) == "youtube":
+        # Remove tracking; use the canonical Shorts URL. Keep classification as Shorts.
+        key = urlparse(url).path.rstrip("/").rsplit("/", 1)[-1]
+        url = f"https://www.youtube.com/shorts/{key}"
     workdir.mkdir(parents=True, exist_ok=True)
     if shutil.disk_usage(workdir).free < cfg.min_free_mb * 1024 * 1024:
         raise VideoError("VPS không còn đủ chỗ trống để xử lý video.", limit=True)
@@ -180,7 +203,7 @@ def download(url: str, cfg: Config, workdir: Path) -> Video:
         error = _explain(str(e))
         challenge = opts["logger"].challenge
         if challenge is not None and (
-            error.code in ("unknown", "extractor", "no_video")
+            error.code in ("unknown", "extractor", "no_video", "format_unavailable")
             or (error.code in ("bot_check", "login_required")
                 and challenge.code not in ("bot_check", "login_required"))
         ):
@@ -207,7 +230,12 @@ def download(url: str, cfg: Config, workdir: Path) -> Video:
         probe = _probe(path)
     except (subprocess.SubprocessError, OSError, ValueError) as e:
         raise VideoError("Không xử lý được file video này.") from e
-    vstream = next(s for s in probe["streams"] if s.get("codec_type") == "video")
+    vstream = next((s for s in probe["streams"] if s.get("codec_type") == "video"), None)
+    if vstream is None or vstream.get("codec_name") != "h264":
+        raise VideoError("File đầu ra không có video H.264 hợp lệ.", code="output_invalid")
+    log.info("video ready: platform=%s width=%s height=%s bytes=%d codec=%s",
+             classify(url), vstream.get("width"), vstream.get("height"), path.stat().st_size,
+             vstream.get("codec_name"))
     return Video(
         path=path,
         title=(info.get("title") or "").strip(),

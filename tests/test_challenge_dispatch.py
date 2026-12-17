@@ -10,11 +10,24 @@ from tele_view.post import Post
 class ChallengeDispatch(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.app = object.__new__(TeleView)
+        self.app.cfg = SimpleNamespace(youtube_shorts_preview=True)
         self.app.cache = SimpleNamespace(get=Mock(return_value=None))
         self.app.send_video = AsyncMock()
         self.app.send_public_preview = AsyncMock()
         self.app.fetch_post = AsyncMock()
         self.message = SimpleNamespace(answer=AsyncMock())
+
+    async def test_shorts_video_only_never_reports_thumbnail_as_video(self):
+        self.app.cfg.youtube_shorts_preview = False
+        url = "https://www.youtube.com/shorts/abcdefghijk"
+        self.app.send_video.side_effect = explain_error("Sign in to confirm you're not a bot")
+        with patch("tele_view.public_preview.fetch", AsyncMock()) as fetch:
+            with self.assertRaises(video.VideoError):
+                await self.app.send_social(self.message, url, "youtube")
+        self.app.send_video.assert_awaited_once()
+        fetch.assert_not_awaited()
+        self.app.send_public_preview.assert_not_awaited()
+        self.message.answer.assert_not_awaited()
 
     async def test_shorts_bot_challenge_returns_only_preview(self):
         url = "https://www.youtube.com/shorts/abcdefghijk"

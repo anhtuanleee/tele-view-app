@@ -17,6 +17,7 @@ class MediaErrors(unittest.TestCase):
             ("HTTP Error 429: Too Many Requests", "rate_limited", False),
             ("HTTP Error 404: Not Found", "unavailable", False),
             ("no video formats found", "extractor", False),
+            ("Requested format is not available", "format_unavailable", False),
             ("no video in this post", "no_video", False),
             ("TeleView_limit: download budget exceeded", "limit", False),
             ("connection timed out", "network", False),

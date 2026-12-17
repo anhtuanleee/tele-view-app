@@ -5,7 +5,7 @@
 | Nền tảng | Trả kết quả |
 |---|---|
 | TikTok, Instagram, Threads, Facebook, X, Reddit, Douyin | Giữ extractor hiện tại, có giới hạn tài nguyên mới |
-| YouTube Shorts | Giữ luồng video hiện tại; thử metadata công khai khi lỗi kỹ thuật hoặc challenge đăng nhập/chống bot, không chuyển tiếp tải khi bị từ chối rõ ràng |
+| YouTube Shorts | Video-first, mặc định chỉ file video hoặc lỗi; có thể bật metadata công khai dự phòng qua YOUTUBE_SHORTS_PREVIEW=1 |
 | YouTube thường / live / embed / youtu.be | Metadata công khai và link nguồn, không tải toàn video |
 | Vimeo | Tên, tác giả, mô tả, thời lượng và thumbnail nếu API có |
 | Spotify | Metadata track, album, playlist, show, episode và ảnh bìa nếu có; không tải nhạc |

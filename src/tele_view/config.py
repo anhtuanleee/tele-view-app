@@ -37,6 +37,7 @@ class Config:
     min_free_mb: int = 512
     cache_ttl_seconds: int = 3600
     max_album_videos: int = 2
+    youtube_shorts_preview: bool = False
 
     @property
     def max_upload_bytes(self) -> int:
@@ -99,4 +100,5 @@ def load_config() -> Config:
         min_free_mb=env_int("MIN_FREE_MB", 512, 128, 16384),
         cache_ttl_seconds=env_int("CACHE_TTL_SECONDS", 3600, 0, 86400),
         max_album_videos=env_int("MAX_ALBUM_VIDEOS", 2, 1, 10),
+        youtube_shorts_preview=bool(env_int("YOUTUBE_SHORTS_PREVIEW", 0, 0, 1)),
     )

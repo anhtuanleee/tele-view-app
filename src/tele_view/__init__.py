@@ -267,6 +267,10 @@ class TeleView:
         try:
             await self.send_video(message, url, label)
         except video.VideoError as e:
+            # Shorts are a video feature: a thumbnail must not count as a successful
+            # video. Public preview is an explicit opt-in, never a download retry.
+            if kind == "youtube" and not self.cfg.youtube_shorts_preview:
+                raise
             # A sign-in/bot challenge does not by itself establish privacy or age status.
             # The official YouTube preview may still be available, but never retry an
             # alternate media extractor for a blocked request.
