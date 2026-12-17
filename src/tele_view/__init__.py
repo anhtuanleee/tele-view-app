@@ -12,7 +12,7 @@ from aiogram.client.default import DefaultBotProperties
 from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.client.telegram import TelegramAPIServer
 from aiogram.enums import ChatAction, ParseMode
-from aiogram.exceptions import TelegramAPIError, TelegramNetworkError
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramNetworkError
 from aiogram.filters import CommandStart
 from aiogram.types import (
     FSInputFile,
@@ -23,11 +23,11 @@ from aiogram.types import (
     ReplyParameters,
 )
 
-from . import facebook, preview, threads, tiktok, tweet, video
+from . import facebook, preview, public_preview, threads, tiktok, tweet, video
 from .cache import Cache
 from .config import Config, load_config
 from .health import Health
-from .links import PLATFORM_LABELS, classify, expected_media, extract_urls
+from .links import PLATFORM_LABELS, PREVIEW_ONLY, classify, expected_media, extract_urls
 from .post import Post
 from .translate import Translation, translate
 
@@ -37,7 +37,9 @@ HELP = (
     "👋 Thêm tao vào group hoặc gửi link trực tiếp.\n\n"
     "• <b>TikTok, Facebook, Instagram, Threads, X, Reddit, Douyin, YouTube Shorts</b>: "
     "tao tải video về và gửi lại để xem ngay trong chat.\n"
-    "• Link khác (trang báo, YouTube thường…) tao bỏ qua."
+    "• <b>YouTube thường, Vimeo, Spotify, SoundCloud:</b> tiêu đề, ảnh bìa, link gốc.\n"
+    "• <b>Bluesky:</b> bài công khai, chữ, ảnh và số tương tác.\n"
+    "• Link ngoài danh sách: bỏ qua."
 )
 
 CAPTION_LIMIT = 1024
@@ -64,6 +66,8 @@ PREVIEW_PLATFORMS = ("facebook", "instagram", "reddit")
 
 def _trim(text: str, limit: int) -> str:
     # Telegram measures length in UTF-16 code units, so most emoji count as two
+    if limit <= 0:
+        return ""
     units = text.encode("utf-16-le")
     if len(units) // 2 <= limit:
         return text
@@ -116,7 +120,7 @@ def _error_text(kind: str, error: Exception) -> str:
     if kind == "threads":
         title = "Không tải được bài Threads"
     else:
-        title = f"Không tải được video {PLATFORM_LABELS[kind]}"
+        title = f"Không tải được nội dung {PLATFORM_LABELS[kind]}"
     # only our own errors carry a message meant for users; anything else gets a generic reason
     if isinstance(error, video.VideoError):
         reason = escape(str(error))
@@ -139,12 +143,16 @@ async def _delete_later(message: Message, delay: float) -> None:
 class TeleView:
     def __init__(self, cfg: Config):
         self.cfg = cfg
-        self.cache = Cache(cfg.data_dir / "cache.sqlite3")
+        self.cache = Cache(cfg.data_dir / "cache.sqlite3", cfg.cache_ttl_seconds)
         self.jobs = asyncio.Semaphore(cfg.max_jobs)
         # link counters since startup, reported by /health
         self.processing = 0
         self.succeeded = 0
         self.failed = 0
+        self.rejected = 0
+        self.active = 0
+        self._busy_notice_at = 0.0
+        self._chat_pending: dict[int, int] = {}
         # strong references keep pending error-reply deletions from being garbage collected
         self.cleanups: set[asyncio.Task] = set()
 
@@ -154,6 +162,10 @@ class TeleView:
     def stats(self) -> dict:
         return {
             "processing": self.processing,
+            "active": self.active,
+            "queued": self.processing - self.active,
+            "max_pending": self.cfg.max_pending_jobs,
+            "rejected": self.rejected,
             "max_concurrent": self.cfg.max_jobs,
             "succeeded": self.succeeded,
             "failed": self.failed,
@@ -166,31 +178,45 @@ class TeleView:
             kind = classify(url)
             if kind is None:
                 continue
-            # cache hits answer instantly; anything slower gets a status reply, removed once done or failed
-            status = None
-            if self.cache.get(url) is None:
-                if expected_media(kind, url) == "video":
-                    text = f"⏳ Đang tải video {PLATFORM_LABELS[kind]}…"
-                else:
-                    text = f"⏳ Đang tải bài {PLATFORM_LABELS[kind]}…"
-                status = await message.reply(text, disable_notification=True)
+            chat_id = message.chat.id
+            if (self.processing >= self.cfg.max_pending_jobs
+                    or self._chat_pending.get(chat_id, 0) >= self.cfg.max_per_chat_pending):
+                self.rejected += 1
+                now = time.monotonic()
+                if now - self._busy_notice_at > 5:
+                    self._busy_notice_at = now
+                    await message.reply("Bot đang bận, thử lại sau ít phút.", disable_notification=True)
+                return
+            # Count the job before the first await, then bound all fetching, caching and uploading.
             self.processing += 1
+            self._chat_pending[chat_id] = self._chat_pending.get(chat_id, 0) + 1
+            status = None
             try:
-                await self.send_with_retry(message, url, kind)
-                self.succeeded += 1
+                async with self.jobs:
+                    self.active += 1
+                    try:
+                        if self.cache.get(url) is None:
+                            status = await message.reply(f"⏳ Đang xử lý {PLATFORM_LABELS[kind]}…", disable_notification=True)
+                        await self.send_with_retry(message, url, kind)
+                        self.succeeded += 1
+                    finally:
+                        self.active -= 1
             except Exception as e:
                 self.failed += 1
                 if isinstance(e, video.VideoError):
-                    # expected (private, deleted, geo-blocked…): the cause is already logged, no traceback
-                    log.info("gave up on %s: %s", url, e)
+                    log.info("gave up on %s: %s", kind, e)
                 else:
-                    log.exception("failed on %s", url)
+                    log.exception("failed on %s", kind)
                 reply = await message.reply(_error_text(kind, e), disable_notification=True)
-                task = asyncio.create_task(_delete_later(reply, ERROR_TTL))
-                self.cleanups.add(task)
-                task.add_done_callback(self.cleanups.discard)
+                if len(self.cleanups) < self.cfg.max_pending_jobs * 2:
+                    task = asyncio.create_task(_delete_later(reply, ERROR_TTL))
+                    self.cleanups.add(task)
+                    task.add_done_callback(self.cleanups.discard)
             finally:
                 self.processing -= 1
+                self._chat_pending[chat_id] -= 1
+                if not self._chat_pending[chat_id]:
+                    del self._chat_pending[chat_id]
                 if status:
                     with contextlib.suppress(TelegramAPIError):
                         await status.delete()
@@ -203,7 +229,7 @@ class TeleView:
                 return
             except video.VideoError:
                 raise
-            except Exception as e:
+            except TelegramNetworkError as e:
                 if attempt == ATTEMPTS:
                     raise
                 log.warning("attempt %d/%d on %s failed (%s), retrying", attempt, ATTEMPTS, url, e)
@@ -215,6 +241,13 @@ class TeleView:
         cached = self.cache.get(url)
         if cached and cached[0] == "video":
             await self.send_video(message, url, label)
+            return
+
+        if kind in PREVIEW_ONLY:
+            post = await public_preview.fetch(kind, url)
+            if post is None:
+                raise video.VideoError(UNREADABLE_POST)
+            await self.send_public_preview(message, url, label, post)
             return
 
         expect = expected_media(kind, url)
@@ -233,13 +266,25 @@ class TeleView:
         try:
             await self.send_video(message, url, label)
         except video.VideoError as e:
+            if e.blocked:
+                raise
+            if kind == "youtube":
+                post = await public_preview.fetch(kind, url)
+                if post is not None:
+                    post.note = f"{e}\n{post.note}"
+                    await self.send_public_preview(message, url, label, post)
+                    return
+            if e.limit:
+                raise
             if post_first:
                 # the post couldn't be read either, so "no video" would mislead: it's missing or private
                 if e.no_video:
                     raise video.VideoError(UNREADABLE_POST) from e
                 raise
-            # TikTok: tikwm reads sensitive, age-restricted and some geo-blocked posts without a login.
-            # Instagram, Reddit, Facebook video links: the post may be text or photos, or its video may need a login
+            # Existing photo/text fallback for posts that are known not to be videos.
+            # Never try an alternative media source for explicit access restrictions.
+            if not e.no_video:
+                raise
             post = await self.fetch_post(kind, url)
             if post is None:
                 raise
@@ -248,6 +293,16 @@ class TeleView:
             if expect == "video" and not post.videos:
                 post.note = f"🎬 Không tải được video: {e}"
             await self.send_post(message, url, label, post)
+
+    async def send_public_preview(self, message: Message, url: str, label: str, post: Post) -> None:
+        try:
+            await self.send_post(message, url, label, post)
+        except TelegramBadRequest:
+            if not post.media:
+                raise
+            # Telegram could not fetch an expiring thumbnail; preserve the metadata and original link.
+            await self.send_post(message, url, label, Post(author=post.author, handle=post.handle,
+                                 text=post.text, note=(post.note + "\nKhông tải được ảnh xem trước.").strip()))
 
     async def fetch_post(self, kind: str, url: str) -> Post | None:
         if kind == "x":
@@ -283,41 +338,41 @@ class TeleView:
             await message.answer_video(cached[1], caption=cached[2], reply_parameters=reply, supports_streaming=True)
             return
 
-        async with self.jobs:
-            await message.bot.send_chat_action(message.chat.id, ChatAction.UPLOAD_VIDEO)
-            with tempfile.TemporaryDirectory(dir=self.cfg.data_dir) as tmp:
-                v = await asyncio.to_thread(video.download, source or url, self.cfg, Path(tmp))
-                if post is not None:
-                    caption = await self.post_caption(post, url, label, CAPTION_LIMIT)
-                else:
-                    caption = _video_caption(v, url, label, await self.translate(_video_text(v)))
-                size_mb = v.path.stat().st_size / 1024 / 1024
-                log.info("uploading %s (%.1fMB, %ds)", url, size_mb, v.duration)
-                started = time.monotonic()
-                sent = await message.bot(
-                    message.answer_video(
-                        FSInputFile(v.path),
-                        caption=caption,
-                        duration=v.duration or None,
-                        width=v.width,
-                        height=v.height,
-                        supports_streaming=True,
-                        reply_parameters=reply,
-                    ),
-                    request_timeout=max(MIN_UPLOAD_TIMEOUT, int(size_mb * UPLOAD_SECONDS_PER_MB)),
-                )
-                log.info("uploaded %s in %.0fs", url, time.monotonic() - started)
+        await message.bot.send_chat_action(message.chat.id, ChatAction.UPLOAD_VIDEO)
+        with tempfile.TemporaryDirectory(dir=self.cfg.data_dir) as tmp:
+            v = await asyncio.to_thread(video.download, source or url, self.cfg, Path(tmp))
+            if post is not None:
+                caption = await self.post_caption(post, url, label, CAPTION_LIMIT)
+            else:
+                caption = _video_caption(v, url, label, await self.translate(_video_text(v)))
+            size_mb = v.path.stat().st_size / 1024 / 1024
+            log.info("uploading %s (%.1fMB, %ds)", url, size_mb, v.duration)
+            started = time.monotonic()
+            sent = await message.bot(
+                message.answer_video(
+                    FSInputFile(v.path),
+                    caption=caption,
+                    duration=v.duration or None,
+                    width=v.width,
+                    height=v.height,
+                    supports_streaming=True,
+                    reply_parameters=reply,
+                ),
+                request_timeout=max(MIN_UPLOAD_TIMEOUT, int(size_mb * UPLOAD_SECONDS_PER_MB)),
+            )
+            log.info("uploaded %s in %.0fs", url, time.monotonic() - started)
         if sent.video:
             self.cache.put(url, "video", sent.video.file_id, caption)
 
     async def post_caption(self, post: Post, url: str, label: str, limit: int) -> str:
-        names = [f"<b>{escape(post.author)}</b>" if post.author else "", f"@{escape(post.handle)}" if post.handle else ""]
+        author, handle, note = _trim(post.author, 128), _trim(post.handle, 128), _trim(post.note, 256)
+        names = [f"<b>{escape(author)}</b>" if author else "", f"@{escape(handle)}" if handle else ""]
         parts = [" ".join(filter(None, names))]
         if post.text.strip():
-            room = limit - len(f"{post.author} @{post.handle} {label} {post.note}") - 8
+            room = limit - len(f"{author} @{handle} {label} {note}".encode("utf-16-le")) // 2 - 12
             parts.append(_body(post.text, room, await self.translate(post.text)))
-        if post.note:
-            parts.append(f"<i>{escape(post.note)}</i>")
+        if note:
+            parts.append(f"<i>{escape(note)}</i>")
         source = f'🔗 <a href="{escape(url)}">{escape(label)}</a>'
         head = "\n".join(filter(None, parts))
         return f"{head}\n\n{source}" if head else source
@@ -334,36 +389,44 @@ class TeleView:
             return
 
         caption = await self.post_caption(post, url, label, CAPTION_LIMIT)
-        async with self.jobs:
-            if post.videos:
-                await message.bot.send_chat_action(message.chat.id, ChatAction.UPLOAD_VIDEO)
-            with tempfile.TemporaryDirectory(dir=self.cfg.data_dir) as tmp:
-                items: list[InputMediaPhoto | InputMediaVideo] = []
-                for i, m in enumerate(post.media[:10]):
-                    if m.kind == "photo":
-                        items.append(InputMediaPhoto(media=m.url))
-                        continue
-                    try:
-                        v = await asyncio.to_thread(video.download, m.url, self.cfg, Path(tmp) / str(i))
-                    except video.VideoError as e:
-                        # one bad item shouldn't sink the rest of the album
-                        log.info("skipped a video in %s: %s", url, e)
-                        continue
-                    items.append(InputMediaVideo(
-                        media=FSInputFile(v.path), duration=v.duration or None, width=v.width, height=v.height,
-                        supports_streaming=True,
-                    ))
-                if not items:
-                    raise video.VideoError("Không tải được ảnh hay video nào trong bài này.")
-                fits = _visible_len(caption) <= CAPTION_LIMIT
-                # aiogram types are frozen, so the caption goes in with a copy of the first item
-                items[0] = items[0].model_copy(update={"caption": caption if fits else None})
-                if len(items) == 1:
-                    first = items[0]
-                    send = message.answer_photo if isinstance(first, InputMediaPhoto) else message.answer_video
-                    await send(first.media, caption=first.caption, reply_parameters=reply)
-                else:
-                    await message.answer_media_group(items, reply_parameters=reply)
+        if post.videos:
+            await message.bot.send_chat_action(message.chat.id, ChatAction.UPLOAD_VIDEO)
+        with tempfile.TemporaryDirectory(dir=self.cfg.data_dir) as tmp:
+            items: list[InputMediaPhoto | InputMediaVideo] = []
+            skipped = max(0, len(post.media) - 10)
+            video_count = 0
+            for i, m in enumerate(post.media[:10]):
+                if m.kind == "photo":
+                    items.append(InputMediaPhoto(media=m.url))
+                    continue
+                if video_count >= self.cfg.max_album_videos:
+                    skipped += 1
+                    continue
+                video_count += 1
+                try:
+                    v = await asyncio.to_thread(video.download, m.url, self.cfg, Path(tmp) / str(i))
+                except video.VideoError as e:
+                    # one bad item shouldn't sink the rest of the album
+                    log.info("skipped a video in %s: %s", label, e)
+                    skipped += 1
+                    continue
+                items.append(InputMediaVideo(
+                    media=FSInputFile(v.path), duration=v.duration or None, width=v.width, height=v.height,
+                    supports_streaming=True,
+                ))
+            if not items:
+                raise video.VideoError("Không tải được ảnh hay video nào trong bài này.")
+            if skipped:
+                caption += f"\n<i>Bỏ qua {skipped} mục do giới hạn hoặc lỗi xử lý.</i>"
+            fits = _visible_len(caption) <= CAPTION_LIMIT
+            # aiogram types are frozen, so the caption goes in with a copy of the first item
+            items[0] = items[0].model_copy(update={"caption": caption if fits else None})
+            if len(items) == 1:
+                first = items[0]
+                send = message.answer_photo if isinstance(first, InputMediaPhoto) else message.answer_video
+                await send(first.media, caption=first.caption, reply_parameters=reply)
+            else:
+                await message.answer_media_group(items, reply_parameters=reply)
         if not fits:
             await message.answer(caption, link_preview_options=LinkPreviewOptions(is_disabled=True))
 
@@ -396,7 +459,7 @@ async def run() -> None:
     if health:
         await health.start(cfg.port)
     try:
-        await dp.start_polling(bot, allowed_updates=["message"])
+        await dp.start_polling(bot, allowed_updates=["message"], tasks_concurrency_limit=cfg.max_pending_jobs + 2)
     finally:
         if health:
             await health.stop()

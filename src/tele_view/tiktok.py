@@ -2,15 +2,15 @@ import httpx
 
 from .post import Media, Post
 
-# tikwm's public API reads posts yt-dlp can't without a login: sensitive or age-restricted videos,
-# some geo-blocked ones, and photo slideshows. Free and keyless, but unofficial: failures fall back to errors
+# Existing third-party adapter for photo posts and known no-video cases.
+# Link is disclosed to that service; explicit upstream access restrictions must stop fallback.
 TIKWM_API = "https://www.tikwm.com/api/"
 
 
 async def fetch(url: str) -> Post | None:
     async with httpx.AsyncClient(timeout=20, follow_redirects=True) as client:
         try:
-            resp = await client.post(TIKWM_API, data={"url": url, "hd": "1"})
+            resp = await client.post(TIKWM_API, data={"url": url, "hd": "0"})
             resp.raise_for_status()
             body = resp.json()
         except (httpx.HTTPError, ValueError):

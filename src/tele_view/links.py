@@ -1,7 +1,11 @@
-import re
-from urllib.parse import urlparse
+from __future__ import annotations
 
-from aiogram.types import Message
+import re
+from typing import TYPE_CHECKING
+from urllib.parse import parse_qs, urlparse
+
+if TYPE_CHECKING:
+    from aiogram.types import Message
 
 VIDEO_PLATFORMS = {
     "tiktok": ("tiktok.com",),
@@ -22,6 +26,11 @@ PLATFORM_LABELS = {
     "threads": "Threads",
     "reddit": "Reddit",
     "youtube": "YouTube Shorts",
+    "youtube_preview": "YouTube",
+    "vimeo": "Vimeo",
+    "spotify": "Spotify",
+    "soundcloud": "SoundCloud",
+    "bluesky": "Bluesky",
 }
 
 # URL shapes that tell what a post holds before fetching it; other paths (Instagram /p/, Facebook
@@ -40,10 +49,25 @@ VIDEO_HOSTS = ("fb.watch", "v.redd.it")
 YOUTUBE_HOSTS = ("youtube.com", "youtu.be")
 
 MAX_LINKS_PER_MESSAGE = 3
+MAX_URL_LENGTH = 2048
+PREVIEW_ONLY = frozenset(("youtube_preview", "vimeo", "spotify", "soundcloud", "bluesky"))
+
+
+def safe_url(url: str) -> bool:
+    """Reject malformed URLs, credentials, nonstandard ports and excessive input."""
+    if not isinstance(url, str) or len(url) > MAX_URL_LENGTH or any(ord(c) < 32 or c.isspace() for c in url):
+        return False
+    try:
+        parsed = urlparse(url)
+        return (parsed.scheme in ("http", "https") and bool(parsed.hostname)
+                and parsed.username is None and parsed.password is None
+                and parsed.port in (None, 80 if parsed.scheme == "http" else 443))
+    except ValueError:
+        return False
 
 
 def _host(url: str) -> str:
-    return (urlparse(url).hostname or "").lower()
+    return (urlparse(url).hostname or "").lower() if safe_url(url) else ""
 
 
 def _matches(host: str, domain: str) -> bool:
@@ -67,9 +91,26 @@ def classify(url: str) -> str | None:
     host = _host(url)
     if not host:
         return None
-    # Telegram shows a player for regular YouTube links, but not for Shorts
-    if is_youtube(url) and "/shorts/" in urlparse(url).path.lower():
-        return "youtube"
+    parsed = urlparse(url)
+    path = parsed.path
+    # Strip harmless tracking only; never accept an unlisted/private access token.
+    safe_tracking = all(k.startswith("utm_") or k in ("share", "si", "ref") for k in parse_qs(parsed.query, keep_blank_values=True))
+    if is_youtube(url):
+        if re.fullmatch(r"/shorts/[A-Za-z0-9_-]{11}/?", path):
+            return "youtube"
+        if (host == "youtu.be" and re.fullmatch(r"/[A-Za-z0-9_-]{11}/?", path)
+                or path == "/watch" and re.fullmatch(r"[A-Za-z0-9_-]{11}", parse_qs(parsed.query).get("v", [""])[0])
+                or re.fullmatch(r"/(?:live|embed)/[A-Za-z0-9_-]{11}/?", path)):
+            return "youtube_preview"
+        return None
+    if host in ("vimeo.com", "www.vimeo.com", "player.vimeo.com") and re.fullmatch(r"/(?:video/)?[0-9]{1,15}/?", path) and safe_tracking:
+        return "vimeo"
+    if host == "open.spotify.com" and re.fullmatch(r"/(?:intl-[a-z-]+/)?(?:track|album|playlist|episode|show)/[A-Za-z0-9]{22}/?", path):
+        return "spotify"
+    if host in ("soundcloud.com", "www.soundcloud.com") and re.fullmatch(r"/[A-Za-z0-9_-]+/(?:sets/)?[A-Za-z0-9_-]+/?", path) and safe_tracking:
+        return "soundcloud"
+    if host == "bsky.app" and re.fullmatch(r"/profile/(?:did:[a-z]+:[A-Za-z0-9._:-]+|[A-Za-z0-9.-]+)/post/[A-Za-z0-9_-]+/?", path):
+        return "bluesky"
     for platform, domains in VIDEO_PLATFORMS.items():
         if any(_matches(host, d) for d in domains):
             return platform
@@ -101,6 +142,8 @@ def extract_urls(message: Message) -> list[str]:
             continue
         if not url.startswith(("http://", "https://")):
             url = "https://" + url
+        if not safe_url(url):
+            continue
         url = normalize_url(url)
         if url not in urls:
             urls.append(url)
