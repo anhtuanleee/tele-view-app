@@ -76,7 +76,7 @@ The bot checks its connection to Telegram every 60 seconds. If Telegram has been
 - **Translation**: captions and post text that aren't in Vietnamese are translated, with the original kept in a collapsed quote. It uses Google Translate's free, unofficial endpoint (no key), so it may stop working without notice; the bot then just shows the original. Set `TRANSLATE_TO` to another language code, or leave it empty to turn translation off.
 - When a link fails, the bot replies with a short reason (geo-restricted, private, deleted, no video…). The full yt-dlp error only goes to the log.
 - Platforms change their anti-download measures often. When downloads break, update yt-dlp first: `uv lock --upgrade-package yt-dlp && uv sync`.
-- Results are cached for one hour by default (CACHE_TTL_SECONDS) per URL (`data/cache.sqlite3`), so sending the same link again is instant.
+- Persistent URL/file ID caching is disabled by default (CACHE_TTL_SECONDS=0) and fixed off in the Dokploy Compose profile. Videos are temporary files, not database blobs; sending the same link downloads it again.
 
 ## Structure
 
