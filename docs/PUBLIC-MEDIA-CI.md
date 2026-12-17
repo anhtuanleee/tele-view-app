@@ -1,14 +1,32 @@
 # TeleView — nội dung công khai và CI ARM64
 
+## Cập nhật đường tải video Shorts
+
+Mặc định **YOUTUBE_SHORTS_PREVIEW=0**: Shorts phải trả file video hoặc báo lỗi; ảnh
+thumbnail không còn được tính là một lần tải video thành công. Muốn dùng preview
+công khai dự phòng như trước thì đặt YOUTUBE_SHORTS_PREVIEW=1. YouTube thường vẫn
+là preview-only.
+
+Bộ thư viện mới: yt-dlp 2026.12.12, yt-dlp-ejs 0.9.0, certifi 2026.11.20,
+Deno 2.9.8. BGUtil plugin/server giữ cùng phiên bản 2.0.2. Dockerfile kiểm tra lock
+với uv sync --locked. Các package mới khóa URL và SHA-256 từ PyPI. Không cập nhật
+thư viện lúc container đang chạy.
+
+Chọn MP4 H.264/AAC có sẵn trước, giới hạn chiều rộng và chiều cao 1280, ưu tiên
+720p, sau đó các format video+audio tương thích khác. Không tự chuyển client,
+thêm cookie/proxy hoặc thử vượt lỗi quyền truy cập. FFmpeg giữ tỷ lệ khung hình
+dọc và kiểm tra đầu ra thật. Nếu video công khai bị từ chối từ IP VPS, nâng
+phiên bản không bảo đảm khắc phục. Chỉ xử lý nội dung có quyền tải.
+
 ## Phân biệt các tình huống
 
 | Tình huống | Kết quả |
 |---|---|
 | Shorts / Reels tải được bằng luồng đang có | Video gửi vào Telegram trong ngân sách VPS |
-| YouTube báo "not a bot" hoặc yêu cầu đăng nhập | Thử endpoint oEmbed công khai của YouTube; trả tiêu đề, tác giả, thumbnail nếu có. Endpoint từ chối: chỉ trả link gốc |
+| YouTube báo "not a bot" hoặc yêu cầu đăng nhập | Mặc định báo lỗi video. Nếu bật YOUTUBE_SHORTS_PREVIEW=1 thì thử oEmbed; endpoint từ chối: chỉ trả link gốc |
 | Instagram báo đăng nhập hoặc chống bot | Thông báo đúng lý do và link gốc; không đoán video bị giới hạn tuổi |
 | Age restriction, private, geo restriction, 403, 429, nội dung bị xoá | Dừng, không thử đường tải thay thế |
-| Lỗi extractor không xác định | Thông báo lỗi kỹ thuật; Shorts có thể thử oEmbed nếu không có dấu hiệu từ chối truy cập |
+| Lỗi extractor không xác định | Thông báo lỗi kỹ thuật; Shorts chỉ thử oEmbed nếu bật tùy chọn preview và không có dấu hiệu từ chối truy cập |
 | Quá ngân sách CPU/RAM/disk/duration | Dừng, không tải lại |
 
 Không thêm cookie, tài khoản, proxy, Chromium hoặc dịch vụ thứ ba để vượt kiểm tra truy cập. 
@@ -67,3 +85,25 @@ Log mới có `reason=bot_check`, `reason=login_required`, `reason=age_restricte
 Không chia sẻ BOT_TOKEN, cookie, URL có token, hoặc log chứa dữ liệu riêng tư.
 Giữ giới hạn hiện tại: MAX_JOBS=1, bot 1GiB và sidecar 512MiB. CI chạy native ARM64
 ngoài VPS; Dokploy vẫn build production image khi deploy. Không tăng RAM/CPU.
+
+## Smoke test tải video trên VPS
+
+Thực hiện khi bot idle để không chạy 2 job cùng lúc, dùng một Shorts công khai
+mà mày được phép tải. Không dùng token/cookie của người khác. Lệnh này sử dụng
+chính cấu hình trong bot container và tạo file tạm, tự xóa file khi kết thúc.
+Không upload Telegram, không mở cổng và không tạo container mới.
+
+```bash
+sudo docker ps --filter name=tele-view --format 'table {{.ID}}\t{{.Status}}\t{{.Names}}'
+sudo docker exec tele-view-app-telegrambot-l0ohku-bot-1 \
+  /app/.venv/bin/python -m tele_view.video_probe 'DAN_LINK_SHORTS_CONG_KHAI_O_DAY'
+```
+
+Kết quả `status=video_ready` cùng video_codec, audio_codec, size_bytes cho biết
+đã tải được file thật. `status=video_failed` cùng reason phân biệt lỗi.
+Sau đó gửi cùng link qua Telegram để kiểm tra upload end-to-end. Nếu tên
+container đã đổi, dùng tên mới từ docker ps. Không công khai log nhạy cảm.
+
+Healthcheck BGUtil chỉ kiểm tra /ping nội bộ, không gọi tạo token, không mở port.
+Healthy không có nghĩa là YouTube cho phép tải. CI kiểm tra codec bằng clip tổng hợp
+được tạo bằng FFmpeg, không kiểm tra thành công truy cập YouTube từ VPS.

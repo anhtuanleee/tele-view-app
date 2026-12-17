@@ -41,6 +41,8 @@ RULES = (
      "Nền tảng báo nội dung bị hạn chế truy cập.", True, False),
     ("bot_check", ("not a bot", "not a robot", "bot detection", "captcha", "automated requests"),
      "Nền tảng yêu cầu xác minh chống bot. Chưa thể kết luận video bị giới hạn tuổi hay riêng tư.", True, False),
+    ("format_unavailable", ("requested format is not available", "requested format is unavailable"),
+     "Không có định dạng video phù hợp để tải trong cấu hình hiện tại.", False, False),
     ("unavailable", ("http error 404", "http status 404", "status code 404",
                      "not available", "unavailable", "unviewable"),
      "Không truy cập được nội dung. Có thể đã xoá, bị hạn chế hoặc tạm thời không khả dụng.", True, False),
