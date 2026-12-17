@@ -2,7 +2,7 @@ import json
 import logging
 import shutil
 import subprocess
-import time
+import math
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlparse
@@ -84,9 +84,10 @@ def _ydl_opts(cfg: Config, workdir: Path, url: str) -> dict:
         "retries": 1,
         "fragment_retries": 1,
         "concurrent_fragment_downloads": 1,
-        "max_filesize": cfg.max_download_mb * 1024 * 1024,
         "js_runtimes": {"deno": {}, "node": {}, "bun": {}},
     }
+    if cfg.max_download_mb:
+        opts["max_filesize"] = cfg.max_download_mb * 1024 * 1024
     if classify(url) == "youtube":
         opts["format"] = SHORTS_FORMAT
         # H.264/AAC are preferred before expensive AV1/VP9 transcoding.
@@ -117,7 +118,7 @@ def _ffmpeg(args: list[str], cfg: Config) -> None:
     try:
         proc = subprocess.run(["ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "error",
                                "-threads", str(cfg.ffmpeg_threads), "-filter_threads", "1", *args],
-                              capture_output=True, text=True, timeout=cfg.ffmpeg_timeout)
+                              capture_output=True, text=True, timeout=cfg.ffmpeg_timeout or None)
     except subprocess.TimeoutExpired as e:
         raise VideoError("Xử lý video quá thời gian cho phép của VPS.", limit=True) from e
     if proc.returncode != 0:
@@ -135,20 +136,27 @@ def _make_telegram_friendly(src: Path, cfg: Config) -> Path:
         raise VideoError("Bài này không có video (có thể là bài ảnh).", no_video=True)
     duration = float(info["format"].get("duration") or 0)
     size = src.stat().st_size
-    if duration > cfg.max_video_seconds or size > cfg.max_download_mb * 1024 * 1024:
-        raise VideoError("Video vượt ngân sách xử lý của VPS.", limit=True)
+    if not math.isfinite(duration) or duration <= 0:
+        raise VideoError("Không xác định được thời lượng video.", code="unknown_duration")
+    if duration > cfg.max_video_seconds:
+        raise VideoError(f"Video dài hơn {cfg.max_video_seconds / 60:g} phút.", limit=True, code="duration_limit")
+    if cfg.max_download_mb and size > cfg.max_download_mb * 1024 * 1024:
+        raise _explain("TeleView_limit: download_size")
+    # The source can be larger than Telegram's upload limit; reserve the space
+    # for the output in addition to the host's disk safety floor.
+    if shutil.disk_usage(src.parent).free < cfg.min_free_mb * 1024 * 1024 + max_bytes:
+        raise _explain("TeleView_limit: disk_space")
     dst = src.with_name(src.stem + ".tg.mp4")
 
     audio = [s for s in info["streams"] if s.get("codec_type") == "audio"]
     if (vstream.get("codec_name") == "h264" and size <= max_bytes
             and all(s.get("codec_name") == "aac" for s in audio)):
         _ffmpeg(["-i", str(src), "-map", "0:v:0", "-map", "0:a:0?", "-c", "copy", "-movflags", "+faststart", str(dst)], cfg)
-        if dst.stat().st_size > max_bytes:
-            raise VideoError("Video vượt giới hạn upload.", limit=True)
-        return dst
-
-    if duration <= 0:
-        raise VideoError("Không xử lý được file video này.")
+        if dst.stat().st_size <= max_bytes:
+            return dst
+        # Remux overhead can push a nearly full-size video over Telegram's limit.
+        # Re-encode instead of rejecting a playable source.
+        dst.unlink(missing_ok=True)
     audio_kbps = 96
     video_kbps = int(max_bytes * 8 * 0.9 / duration / 1000) - audio_kbps
     if video_kbps < 150:
@@ -179,8 +187,7 @@ def download(url: str, cfg: Config, workdir: Path) -> Video:
         url = f"https://www.youtube.com/shorts/{key}"
     workdir.mkdir(parents=True, exist_ok=True)
     if shutil.disk_usage(workdir).free < cfg.min_free_mb * 1024 * 1024:
-        raise VideoError("VPS không còn đủ chỗ trống để xử lý video.", limit=True)
-    started = time.monotonic()
+        raise _explain("TeleView_limit: disk_space")
     rejected = None
 
     def match_filter(info, *, incomplete=False):
@@ -189,10 +196,15 @@ def download(url: str, cfg: Config, workdir: Path) -> Video:
         return rejected
 
     def progress(data):
-        if (time.monotonic() - started > 180
-                or (data.get("downloaded_bytes") or 0) > cfg.max_download_mb * 1024 * 1024
-                or shutil.disk_usage(workdir).free < cfg.min_free_mb * 1024 * 1024):
-            raise yt_dlp.utils.DownloadError("TeleView_limit: download budget exceeded")
+        # No total elapsed-time cutoff. Stop only for a prohibited video or
+        # depleted disk; optional local download caps still work if enabled.
+        reason = reject_info(data.get("info_dict") or {}, cfg)
+        if reason:
+            raise yt_dlp.utils.DownloadError(reason)
+        if cfg.max_download_mb and (data.get("downloaded_bytes") or 0) > cfg.max_download_mb * 1024 * 1024:
+            raise yt_dlp.utils.DownloadError("TeleView_limit: download_size")
+        if shutil.disk_usage(workdir).free < cfg.min_free_mb * 1024 * 1024:
+            raise yt_dlp.utils.DownloadError("TeleView_limit: disk_space")
 
     opts = _ydl_opts(cfg, workdir, url)
     opts.update(match_filter=match_filter, progress_hooks=[progress])
@@ -200,7 +212,7 @@ def download(url: str, cfg: Config, workdir: Path) -> Video:
         with yt_dlp.YoutubeDL(opts) as ydl:
             info = ydl.extract_info(url, download=True)
     except yt_dlp.utils.DownloadError as e:
-        error = _explain(str(e))
+        error = _explain(rejected or str(e))
         challenge = opts["logger"].challenge
         if challenge is not None and (
             error.code in ("unknown", "extractor", "no_video", "format_unavailable")
@@ -212,24 +224,31 @@ def download(url: str, cfg: Config, workdir: Path) -> Video:
         raise error from e
 
     if rejected:
-        raise VideoError("Video vượt ngân sách xử lý của VPS.", limit=True)
+        raise _explain(rejected)
     if not isinstance(info, dict):
         raise VideoError("Không có video tải được.")
     if info.get("_type") == "playlist" and info.get("entries"):
         info = next((entry for entry in info["entries"] if isinstance(entry, dict)), {})
+    if reason := reject_info(info, cfg):
+        raise _explain(reason)
     downloads = info.get("requested_downloads") or []
     if not downloads:
-        raise VideoError("Không có file video tải được trong ngân sách của VPS.", limit=True)
+        raise VideoError("Trình tải không trả về file video.", code="missing_download")
     sources = [Path(d["filepath"]) for d in downloads if isinstance(d, dict) and d.get("filepath")]
     if not sources or not sources[0].is_file():
-        raise VideoError("Không lấy được file video.", limit=True)
-    if sum(p.stat().st_size for p in workdir.rglob("*") if p.is_file()) > cfg.max_download_mb * 1024 * 1024:
-        raise VideoError("Video vượt giới hạn dung lượng tải.", limit=True)
+        raise VideoError("Không lấy được file video.", code="missing_download")
+    if cfg.max_download_mb and sum(p.stat().st_size for p in workdir.rglob("*") if p.is_file()) > cfg.max_download_mb * 1024 * 1024:
+        raise _explain("TeleView_limit: download_size")
     try:
         path = _make_telegram_friendly(sources[0], cfg)
         probe = _probe(path)
     except (subprocess.SubprocessError, OSError, ValueError) as e:
         raise VideoError("Không xử lý được file video này.") from e
+    actual_duration = float(probe["format"].get("duration") or 0)
+    if not math.isfinite(actual_duration) or actual_duration <= 0:
+        raise VideoError("Không xác định được thời lượng video đầu ra.", code="unknown_duration")
+    if actual_duration > cfg.max_video_seconds:
+        raise VideoError(f"Video dài hơn {cfg.max_video_seconds / 60:g} phút.", limit=True, code="duration_limit")
     vstream = next((s for s in probe["streams"] if s.get("codec_type") == "video"), None)
     if vstream is None or vstream.get("codec_name") != "h264":
         raise VideoError("File đầu ra không có video H.264 hợp lệ.", code="output_invalid")
@@ -242,7 +261,7 @@ def download(url: str, cfg: Config, workdir: Path) -> Video:
         description=(info.get("description") or "").strip(),
         uploader=(info.get("uploader") or info.get("channel") or "").strip(),
         # direct files and some Instagram posts carry no duration in their metadata
-        duration=int(info.get("duration") or float(probe["format"].get("duration") or 0)),
+        duration=int(actual_duration),
         width=vstream.get("width"),
         height=vstream.get("height"),
     )

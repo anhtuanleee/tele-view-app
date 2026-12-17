@@ -27,7 +27,7 @@ phiên bản không bảo đảm khắc phục. Chỉ xử lý nội dung có qu
 | Instagram báo đăng nhập hoặc chống bot | Thông báo đúng lý do và link gốc; không đoán video bị giới hạn tuổi |
 | Age restriction, private, geo restriction, 403, 429, nội dung bị xoá | Dừng, không thử đường tải thay thế |
 | Lỗi extractor không xác định | Thông báo lỗi kỹ thuật; Shorts chỉ thử oEmbed nếu bật tùy chọn preview và không có dấu hiệu từ chối truy cập |
-| Quá ngân sách CPU/RAM/disk/duration | Dừng, không tải lại |
+| Video trên 10 phút hoặc livestream; không đủ chỗ trống | Dừng, báo đúng lý do |
 
 Không thêm cookie, tài khoản, proxy, Chromium hoặc dịch vụ thứ ba để vượt kiểm tra truy cập. 
 YouTube oEmbed là metadata/preview, không phải API tải MP4. Instagram oEmbed chỉ phục vụ nhúng nội dung 
@@ -125,3 +125,14 @@ sudo docker exec tele-view-app-telegrambot-l0ohku-bot-1 rm -f -- /app/data/cache
 
 Chỉ chạy lệnh xóa nếu lệnh đầu trả 0 và container đã deploy bản mới. Video
 đã gửi vào Telegram vẫn tồn tại ở Telegram theo chính sách của Telegram.
+
+
+## Chính sách video hiện tại
+
+Production chỉ giới hạn nội dung ở 600 giây (video dài hơn 10 phút bị từ chối)
+và không tải livestream/upcoming. MAX_DOWNLOAD_MB=0 và FFMPEG_TIMEOUT=0 bỏ cap
+128 MiB và timeout tổng 180 giây; không còn cutoff thời gian tải 180 giây.
+Không tăng RAM/CPU, không lưu video vào database. Socket timeout, giới hạn upload
+Telegram và dự trữ ổ đĩa vẫn có hiệu lực. File quá lớn để gửi sẽ được nén;
+không bảo đảm mọi video đều nén thành công. Ngay cả một video ngắn cũng có thể
+rất nặng hoặc chiếm worker lâu. Guard dung lượng không phải quota cứng.
