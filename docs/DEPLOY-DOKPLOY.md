@@ -50,7 +50,7 @@ BOT_TOKEN=TOKEN_THAT_TU_BOTFATHER
 TRANSLATE_TO=vi
 ```
 
-Có thể để `TRANSLATE_TO=` nếu không cần dịch. Compose chỉ yêu cầu BOT_TOKEN không được rỗng và cố định MAX_JOBS=1 cho VPS này. ALLOWED_CHAT_IDS không bắt buộc. Không khai báo thêm BOT_API_URL hoặc COOKIES_FILE ở bản deploy đầu tiên; không dùng local Bot API 2GB.
+Có thể để `TRANSLATE_TO=` nếu không cần dịch. Compose chỉ yêu cầu BOT_TOKEN không được rỗng và cố định MAX_JOBS=1 cho VPS này. Xem [giới hạn resource và nền tảng mới](RESOURCE-PROFILE.md). ALLOWED_CHAT_IDS không bắt buộc. Không khai báo thêm BOT_API_URL hoặc COOKIES_FILE ở bản deploy đầu tiên; không dùng local Bot API 2GB.
 7. Không thêm domain, port mapping hoặc replica thứ hai. Tắt auto deployment ở lần đầu nếu UI có lựa chọn, tránh tự build khi push liên tục.
 8. Save → Deploy → xem deployment log cho tới khi build xong và cả hai containers chạy.
 
@@ -66,7 +66,7 @@ Dokploy lưu Environment thành .env cạnh compose file; file compose mới tru
 
 Mức trên là giới hạn, không phải RAM sử dụng thực tế. FFmpeg có thể chạm giới hạn khi encode; build Docker không chịu các giới hạn runtime ở bảng. Image sử dụng Python 3.12, uv + uv.lock của repo, FFmpeg, Deno và chạy bằng UID/GID 10001. Sidecar giữ dependency đã có trong source, dùng tag 2.0.2 có ARM64 và chỉ gọi qua network nội bộ. Image mới không tự đăng ký WARP hoặc dùng tunnel; YouTube Shorts có thể bị từ chối khi truy cập trực tiếp. Không đảm bảo mọi nền tảng hoạt động ở mọi thời điểm.
 
-SQLite cache lưu ở /app/data/cache.sqlite3, tái sử dụng video file_id cho cùng bot trong khoảng 30 ngày. Thư mục video tạm dùng chung volume và xóa khi job kết thúc bình thường; tiến trình bị kill có thể để lại file tạm. Không cần DB server riêng. Đừng xóa volume khi redeploy; tên volume thực tế thường có prefix project của Compose.
+SQLite cache lưu ở /app/data/cache.sqlite3, tái sử dụng video file_id cho cùng bot trong khoảng 1 giờ (mặc định). Thư mục video tạm dùng chung volume và xóa khi job kết thúc bình thường; tiến trình bị kill có thể để lại file tạm. Không cần DB server riêng. Đừng xóa volume khi redeploy; tên volume thực tế thường có prefix project của Compose.
 
 ## 5. Xác nhận hoạt động
 
@@ -95,7 +95,7 @@ Không chạy `docker inspect` full hoặc `docker compose config` có token r�
 Test theo thứ tự:
 1. /start ở chat đã cho phép.
 2. Một link công khai ngắn của TikTok hoặc nguồn khác mày có quyền xem, xác nhận bot trả video/ảnh.
-3. Gửi lại cùng link video, kiểm tra cache trả nhanh. Gửi link thông thường không hỗ trợ: bot bỏ qua.
+3. Gửi lại cùng link video, kiểm tra cache trả nhanh. Thử YouTube thường, Spotify, Vimeo, SoundCloud và Bluesky công khai; chỉ trả preview/metadata với các nền tảng đó. Gửi URL ngoài danh sách: bot bỏ qua.
 4. Nếu đã đặt ALLOWED_CHAT_IDS, thử chat ngoài danh sách: link không được xử lý. Nếu để trống, link từ mọi chat bot nhận được đều có thể được xử lý.
 5. Thử lần lượt các nền tảng cần dùng, bao gồm Shorts; không coi lỗi riêng của nền tảng là lỗi Docker.
 6. Redeploy khi không có job chạy; kiểm tra cache và trạng thái.
