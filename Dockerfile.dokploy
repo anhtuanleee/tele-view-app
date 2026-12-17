@@ -1,0 +1,23 @@
+# Native multi-arch image; no privileged networking or automatic proxy registration.
+FROM ghcr.io/astral-sh/uv:0.8.22 AS uv-bin
+FROM denoland/deno:bin-2.9.7 AS deno-bin
+FROM python:3.12-slim
+
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 UV_PYTHON_DOWNLOADS=never \
+    DATA_DIR=/app/data HOME=/app/data XDG_CACHE_HOME=/app/data/.cache
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ffmpeg ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=uv-bin /uv /bin/uv
+COPY --from=deno-bin /deno /usr/local/bin/deno
+
+WORKDIR /app
+COPY pyproject.toml uv.lock .python-version ./
+RUN uv sync --frozen --no-dev --no-install-project
+COPY src ./src
+RUN uv sync --frozen --no-dev \
+    && groupadd --gid 10001 teleview \
+    && useradd --uid 10001 --gid 10001 --no-create-home --home-dir /app/data --shell /usr/sbin/nologin teleview \
+    && install -d -o 10001 -g 10001 -m 0750 /app/data
+USER 10001:10001
+CMD ["/app/.venv/bin/tele-view"]
