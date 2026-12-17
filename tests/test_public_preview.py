@@ -46,6 +46,21 @@ class PreviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(result.media), 1)
         self.assertNotIn("script", result.text)
 
+    async def test_shorts_uses_public_oembed_only(self):
+        url = "https://www.youtube.com/shorts/abcdefghijk?si=example"
+        def handler(req):
+            self.assertEqual(req.url.host, "www.youtube.com")
+            self.assertEqual(req.url.path, "/oembed")
+            self.assertEqual(req.url.params["url"], "https://www.youtube.com/watch?v=abcdefghijk")
+            self.assertNotIn("cookie", req.headers)
+            return httpx.Response(200, json={"title": "Public clip", "author_name": "Channel"})
+        result = await fetch("youtube", url, transport=httpx.MockTransport(handler))
+        self.assertEqual(result.text, "Public clip")
+        self.assertIn("Bản xem trước", result.note)
+        for status in (401, 403, 404, 429):
+            self.assertIsNone(await fetch("youtube", url, transport=httpx.MockTransport(
+                lambda r: httpx.Response(status))))
+
     async def test_bad_thumbnail_and_redirect(self):
         url = "https://vimeo.com/123456"
         result = await fetch("vimeo", url, transport=httpx.MockTransport(

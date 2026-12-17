@@ -13,63 +13,9 @@ import yt_dlp
 from .config import Config
 from .links import is_youtube
 from .limits import reject_info
+from .media_errors import VideoError, explain_error as _explain
 
 log = logging.getLogger(__name__)
-
-
-class VideoError(Exception):
-    """A failure whose message is safe to show users as is."""
-
-    def __init__(self, message: str, no_video: bool = False, *, blocked: bool = False, limit: bool = False):
-        super().__init__(message)
-        # the post exists but holds no video (a text or photo post), so its text can be shown instead
-        self.no_video = no_video
-        self.blocked = blocked
-        self.limit = limit
-
-
-# yt-dlp error text → (reason shown to users, whether the post just has no video), first match wins
-REASONS = [
-    # TikTok answers removed and geo-blocked posts with the same status, which yt-dlp reports as an IP block
-    (("ip address is blocked",),
-     "Video đã bị xoá, bị giới hạn khu vực, hoặc nền tảng đang chặn máy chủ của bot.", False),
-    (("available in your country", "geo restrict", "geo-restrict"),
-     "Video bị giới hạn theo khu vực, không xem được từ máy chủ của bot.", False),
-    (("private", "permission to view", "login", "log in", "sign in", "cookies", "not a bot",
-      "comfortable for some audiences", "age-restricted", "age restricted", "inappropriate"),
-     "Video riêng tư, giới hạn độ tuổi, hoặc nền tảng yêu cầu đăng nhập.", False),
-    # "no media found" is Reddit's text posts, "cannot parse data" Facebook's text and photo posts
-    (("no video formats", "no video could be found", "there's no video", "no video in this post",
-      "no media found", "cannot parse data"),
-     "Bài này không có video.", True),
-    (("unsupported url", "playlist type is unviewable", "unviewable"),
-     "Link này không có video hoặc chưa được hỗ trợ.", True),
-    # YouTube raises "failed to extract any player response" once it has blocked every player client
-    (("http error 429", "too many requests", "rate-limit", "rate limit", "http error 403",
-      "failed to extract any player response"),
-     "Nền tảng đang tạm chặn bot. Thử lại sau ít phút.", False),
-    (("removed", "deleted", "not available", "unavailable", "does not exist", "http error 404", "status code"),
-     "Video đã bị xoá hoặc không còn tồn tại.", False),
-    (("timed out", "timeout", "connection", "network", "temporary failure"),
-     "Không kết nối được tới nền tảng. Thử lại sau.", False),
-]
-
-
-def _explain(error: str) -> VideoError:
-    lowered = error.lower()
-    if "teleview_limit:" in lowered:
-        return VideoError("Video vượt ngân sách xử lý của VPS.", limit=True)
-    denied = ("available in your country", "geo restrict", "geo-restrict", "private", "permission to view",
-              "login", "log in", "sign in", "cookies", "not a bot", "age-restricted", "age restricted",
-              "inappropriate", "comfortable for some audiences", "removed", "deleted", "http error 404",
-              "http error 403", "ip address is blocked", "not available", "unavailable", "does not exist")
-    blocked = any(n in lowered for n in denied) or "http error 429" in lowered or "too many requests" in lowered
-    for needles, reason, no_video in REASONS:
-        if any(n in lowered for n in needles):
-            return VideoError(reason, no_video, blocked=blocked)
-    return VideoError("Không tải được video từ link này.", blocked=blocked)
-
-
 
 
 @dataclass
@@ -86,12 +32,24 @@ class Video:
 class _YdlLogger:
     """yt-dlp prints errors to stderr on its own; keep its output at debug, download() logs failures once."""
 
+    def __init__(self):
+        self.challenge = None
+
     def debug(self, msg: str) -> None:
         log.debug(msg)
 
     def warning(self, msg: str) -> None:
         # YouTube's real failure reasons (bot checks, blocked clients) only show up as warnings
         # before the generic "Failed to extract any player response"
+        error = _explain(msg)
+        # A player may fail with a generic extractor error after reporting a challenge.
+        # Keep explicit restrictions (if present) ahead of a generic login/bot challenge.
+        if error.blocked and error.code != "unsupported":
+            if self.challenge is None or (
+                self.challenge.code in ("bot_check", "login_required")
+                and error.code not in ("bot_check", "login_required")
+            ):
+                self.challenge = error
         log.warning(msg)
 
     info = error = debug
@@ -219,8 +177,16 @@ def download(url: str, cfg: Config, workdir: Path) -> Video:
         with yt_dlp.YoutubeDL(opts) as ydl:
             info = ydl.extract_info(url, download=True)
     except yt_dlp.utils.DownloadError as e:
-        log.warning("yt-dlp failed on %s: %s", url, e)
-        raise _explain(str(e)) from e
+        error = _explain(str(e))
+        challenge = opts["logger"].challenge
+        if challenge is not None and (
+            error.code in ("unknown", "extractor", "no_video")
+            or (error.code in ("bot_check", "login_required")
+                and challenge.code not in ("bot_check", "login_required"))
+        ):
+            error = challenge
+        log.warning("yt-dlp download failed: reason=%s", error.code)
+        raise error from e
 
     if rejected:
         raise VideoError("Video vượt ngân sách xử lý của VPS.", limit=True)

@@ -1,0 +1,41 @@
+import unittest
+
+from tele_view.media_errors import VideoError, explain_error, public_challenge_fallback
+
+
+class MediaErrors(unittest.TestCase):
+    def test_precise_errors(self):
+        cases = [
+            ("Sign in to confirm you’re not a bot", "bot_check", True),
+            ("Login required; pass cookies", "login_required", True),
+            ("Sign in to confirm your age", "age_restricted", False),
+            ("Private video. Sign in to view.", "private", False),
+            ("Private content; log in first", "restricted", False),
+            ("Video not available in your region", "geo_restricted", False),
+            ("Video has been removed", "removed", False),
+            ("HTTP Error 403: Forbidden", "access_denied", False),
+            ("HTTP Error 429: Too Many Requests", "rate_limited", False),
+            ("HTTP Error 404: Not Found", "unavailable", False),
+            ("no video formats found", "extractor", False),
+            ("no video in this post", "no_video", False),
+            ("TeleView_limit: download budget exceeded", "limit", False),
+            ("connection timed out", "network", False),
+        ]
+        for message, code, fallback in cases:
+            with self.subTest(message=message):
+                result = explain_error(message)
+                self.assertEqual(result.code, code)
+                for kind in ("youtube", "instagram"):
+                    self.assertEqual(public_challenge_fallback(kind, result), fallback)
+                self.assertFalse(public_challenge_fallback("facebook", result))
+        self.assertTrue(explain_error("no video in this post").no_video)
+        self.assertFalse(explain_error("http error 403").no_video)
+        self.assertFalse(explain_error("no video formats found").no_video)
+
+    def test_explicit_restrictions_win(self):
+        for message in ("Private video. Sign in to confirm you're not a bot",
+                        "Confirm your age, login required", "HTTP Error 429: captcha",
+                        "HTTP Error 403: sign in to confirm you are not a bot"):
+            with self.subTest(message=message):
+                self.assertFalse(public_challenge_fallback("youtube", explain_error(message)))
+        self.assertFalse(public_challenge_fallback("youtube", VideoError("limit", code="bot_check", limit=True)))
