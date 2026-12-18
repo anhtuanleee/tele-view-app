@@ -1,6 +1,6 @@
 import unittest
 
-from tele_view.media_errors import VideoError, explain_error, public_challenge_fallback
+from tele_view.media_errors import VideoError, explain_error, public_challenge_fallback, public_post_fallback
 
 
 class MediaErrors(unittest.TestCase):
@@ -16,7 +16,7 @@ class MediaErrors(unittest.TestCase):
             ("HTTP Error 403: Forbidden", "access_denied", False),
             ("HTTP Error 429: Too Many Requests", "rate_limited", False),
             ("HTTP Error 404: Not Found", "unavailable", False),
-            ("no video formats found", "extractor", False),
+            ("no video formats found", "no_formats", False),
             ("Requested format is not available", "format_unavailable", False),
             ("no video in this post", "no_video", False),
             ("TeleView_limit: download budget exceeded", "limit", False),
@@ -44,3 +44,14 @@ class MediaErrors(unittest.TestCase):
             with self.subTest(message=message):
                 self.assertFalse(public_challenge_fallback("youtube", explain_error(message)))
         self.assertFalse(public_challenge_fallback("youtube", VideoError("limit", code="bot_check", limit=True)))
+
+    def test_public_post_fallback_only_on_known_technical_errors(self):
+        for reason in ("no video formats found", "cannot parse data", "no media found"):
+            for kind in ("tiktok", "facebook", "instagram", "reddit"):
+                self.assertTrue(public_post_fallback(kind, explain_error(reason)))
+        for reason in ("no video formats: private video", "no video formats: confirm your age",
+                       "cannot parse data: HTTP Error 403", "no video formats: community guidelines",
+                       "HTTP Error 429: no video formats", "failed to extract any player response",
+                       "TeleView_limit: duration", "TeleView_limit: livestream"):
+            self.assertFalse(public_post_fallback("tiktok", explain_error(reason)), reason)
+        self.assertFalse(public_post_fallback("youtube", explain_error("no video formats found")))

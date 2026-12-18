@@ -29,7 +29,7 @@ from .config import Config, load_config
 from .health import Health
 from .links import PLATFORM_LABELS, PREVIEW_ONLY, classify, expected_media, extract_urls
 from .post import Post
-from .media_errors import public_challenge_fallback
+from .media_errors import public_challenge_fallback, public_post_fallback
 from .translate import Translation, translate
 
 log = logging.getLogger("tele_view")
@@ -205,7 +205,7 @@ class TeleView:
             except Exception as e:
                 self.failed += 1
                 if isinstance(e, video.VideoError):
-                    log.info("gave up on %s: %s", kind, e)
+                    log.info("gave up on %s: reason=%s message=%s", kind, e.code, e)
                 else:
                     log.exception("failed on %s", kind)
                 reply = await message.reply(_error_text(kind, e), disable_notification=True)
@@ -304,14 +304,14 @@ class TeleView:
                 if e.no_video:
                     raise video.VideoError(UNREADABLE_POST) from e
                 raise
-            # Existing photo/text fallback for posts that are known not to be videos.
-            # Never try an alternative media source for explicit access restrictions.
-            if not e.no_video:
+            # Restore the existing public-post adapter after technical/no-video failures.
+            # Never retry media for explicit access restrictions or resource limits.
+            if not public_post_fallback(kind, e):
                 raise
             post = await self.fetch_post(kind, url)
             if post is None:
                 raise
-            log.info("no video from yt-dlp for %s (%s), sending the post instead", url, e)
+            log.info("public post fallback: platform=%s reason=%s", kind, e.code)
             # only a video link proves there was a video; other posts may simply have none
             if expect == "video" and not post.videos:
                 post.note = f"🎬 Không tải được video: {e}"

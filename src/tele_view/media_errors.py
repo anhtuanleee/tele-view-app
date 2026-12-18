@@ -31,6 +31,9 @@ RULES = (
     ("removed", ("has been removed", "has been deleted", "video was removed", "video was deleted",
                  "post was deleted", "does not exist"),
      "Nền tảng báo nội dung đã bị xoá hoặc không tồn tại.", True, False),
+    ("restricted", ("copyright claim", "copyright infringement", "copyright grounds",
+                    "community guidelines", "violates our policies", "violates our terms"),
+     "Nền tảng báo nội dung bị hạn chế theo chính sách.", True, False),
     ("rate_limited", ("http error 429", "http status 429", "status code 429",
                       "too many requests", "rate-limit", "rate limit"),
      "Nền tảng đang giới hạn số request. Thử lại sau.", True, False),
@@ -50,8 +53,11 @@ RULES = (
      "Nền tảng yêu cầu đăng nhập hoặc phiên truy cập hợp lệ. Chưa xác định có giới hạn độ tuổi hay không.", True, False),
     ("unsupported", ("unsupported url", "playlist type is unviewable"),
      "Link này chưa được hỗ trợ.", True, False),
-    ("extractor", ("failed to extract any player response", "no video formats", "cannot parse data",
-                   "unable to extract", "status code"),
+    ("no_formats", ("no video formats",),
+     "Không tìm được định dạng video từ trình trích xuất.", False, False),
+    ("parse_failure", ("cannot parse data",),
+     "Không phân tích được dữ liệu công khai của bài viết.", False, False),
+    ("extractor", ("failed to extract any player response", "unable to extract", "status code"),
      "Không lấy được dữ liệu video từ nền tảng. Có thể trình trích xuất đang gặp lỗi.", False, False),
     ("no_video", ("no video could be found", "there's no video", "no video in this post", "no media found"),
      "Không tìm thấy video trong bài này.", False, True),
@@ -83,3 +89,13 @@ def explain_error(error: str) -> VideoError:
 def public_challenge_fallback(kind: str, error: VideoError) -> bool:
     """An ordinary public link/official preview, never an alternative media download."""
     return kind in ("youtube", "instagram") and error.code in ("bot_check", "login_required") and not error.limit
+
+
+def public_post_fallback(kind: str, error: VideoError) -> bool:
+    """Restore existing post adapters for technical/no-video failures only."""
+    if error.blocked or error.limit:
+        return False
+    return error.no_video or (
+        kind in ("tiktok", "facebook", "instagram", "reddit")
+        and error.code in ("no_formats", "parse_failure")
+    )

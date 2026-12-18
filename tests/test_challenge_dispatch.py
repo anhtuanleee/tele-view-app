@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from tele_view import TeleView, video
 from tele_view.media_errors import explain_error
-from tele_view.post import Post
+from tele_view.post import Media, Post
 
 
 class ChallengeDispatch(unittest.IsolatedAsyncioTestCase):
@@ -77,4 +77,36 @@ class ChallengeDispatch(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(logger.challenge.code, "bot_check")
         logger.warning("Confirm your age")
         logger.warning("Login required")
+        self.assertEqual(logger.challenge.code, "age_restricted")
+
+    async def test_public_video_fallback_restored(self):
+        for kind, url, error in (
+            ("tiktok", "https://www.tiktok.com/@test/video/123", "no video formats found"),
+            ("facebook", "https://www.facebook.com/watch?v=123", "cannot parse data"),
+        ):
+            self.app.send_video.reset_mock()
+            self.app.fetch_post.reset_mock()
+            self.app.send_video.side_effect = explain_error(error)
+            post = Post(media=[Media("video", "https://example.com/public.mp4")])
+            self.app.fetch_post.return_value = post
+            self.app.send_post = AsyncMock()
+            await self.app.send_social(self.message, url, kind)
+            self.app.fetch_post.assert_awaited_once_with(kind, url)
+            self.app.send_post.assert_awaited_once_with(self.message, url, {"tiktok": "TikTok", "facebook": "Facebook"}[kind], post)
+            self.app.send_video.assert_awaited_once()
+
+    async def test_no_fallback_for_tiktok_blocked_or_limit(self):
+        url = "https://www.tiktok.com/@test/video/123"
+        for reason in ("confirm your age", "no video formats: HTTP Error 403",
+                       "cannot parse data: private video", "TeleView_limit: duration"):
+            self.app.send_video.side_effect = explain_error(reason)
+            with self.assertRaises(video.VideoError):
+                await self.app.send_social(self.message, url, "tiktok")
+        self.app.fetch_post.assert_not_awaited()
+
+    def test_logger_does_not_treat_token_provider_warning_as_login(self):
+        logger = video._YdlLogger()
+        logger.warning("PO token provider is not available")
+        self.assertIsNone(logger.challenge)
+        logger.warning("Sign in to confirm your age")
         self.assertEqual(logger.challenge.code, "age_restricted")
