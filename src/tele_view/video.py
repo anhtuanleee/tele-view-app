@@ -81,6 +81,14 @@ class _YdlLogger:
     info = error = debug
 
 
+def download_route(cfg: Config, url: str) -> str:
+    if cfg.tiktok_proxy and classify(url) == "tiktok":
+        return "vpn"
+    if cfg.youtube_proxy and is_youtube(url):
+        return "youtube_proxy"
+    return "direct"
+
+
 def _ydl_opts(cfg: Config, workdir: Path, url: str) -> dict:
     opts = {
         # bytes-capped: direct CDN links (e.g. from tikwm) get their whole query string as the id,
@@ -107,12 +115,21 @@ def _ydl_opts(cfg: Config, workdir: Path, url: str) -> dict:
         opts["format"] = SHORTS_FORMAT
         # H.264/AAC are preferred before expensive AV1/VP9 transcoding.
         opts["format_sort"] = ["res:720", "vcodec:h264", "acodec:aac", "ext:mp4:m4a"]
-    if cfg.cookies_file:
-        opts["cookiefile"] = cfg.cookies_file
-    if cfg.cookies_from_browser:
-        opts["cookiesfrombrowser"] = (cfg.cookies_from_browser,)
-    if cfg.youtube_proxy and is_youtube(url):
-        opts["proxy"] = cfg.youtube_proxy
+    route = download_route(cfg, url)
+    # Never send stored user sessions over a volunteer VPN gateway.
+    if route == "vpn":
+        opts["proxy"] = cfg.tiktok_proxy
+        opts["socket_timeout"] = cfg.proxy_timeout_seconds
+        opts["retries"] = 0
+        opts["fragment_retries"] = 0
+        opts["extractor_retries"] = 0
+    else:
+        if cfg.cookies_file:
+            opts["cookiefile"] = cfg.cookies_file
+        if cfg.cookies_from_browser:
+            opts["cookiesfrombrowser"] = (cfg.cookies_from_browser,)
+        if route == "youtube_proxy":
+            opts["proxy"] = cfg.youtube_proxy
     if is_youtube(url):
         pot_url = cfg.pot_provider_url or "http://127.0.0.1:4416"
         opts.setdefault("extractor_args", {})["youtubepot-bgutilhttp"] = {
@@ -265,8 +282,9 @@ def download(url: str, cfg: Config, workdir: Path) -> Video:
     """Blocking: run via asyncio.to_thread."""
     platform = classify(url) or "direct_media"
     started = time.monotonic()
-    log.info("event=extract.start job=%s platform=%s max_duration_s=%d",
-             job_id.get(), platform, cfg.max_video_seconds)
+    route = download_route(cfg, url)
+    log.info("event=extract.start job=%s platform=%s route=%s max_duration_s=%d",
+             job_id.get(), platform, route, cfg.max_video_seconds)
     if platform == "youtube":
         # Remove tracking; use the canonical Shorts URL. Keep classification as Shorts.
         key = urlparse(url).path.rstrip("/").rsplit("/", 1)[-1]
@@ -304,6 +322,12 @@ def download(url: str, cfg: Config, workdir: Path) -> Video:
             info = ydl.extract_info(url, download=True)
     except yt_dlp.utils.DownloadError as e:
         error = _explain(rejected or str(e))
+        if route == "vpn" and not error.blocked and not error.limit:
+            raw = str(e).lower()
+            if any(marker in raw for marker in ("proxyerror", "proxy error", "proxy connection",
+                                                "connect tunnel failed", "tunnel connection failed",
+                                                "unable to connect to proxy", "failed to connect to vpngate")):
+                error = VideoError("VPN Gateway chưa sẵn sàng. Thử lại sau.", code="proxy_unavailable")
         challenge = opts["logger"].challenge
         if challenge is not None and (
             error.code in ("unknown", "extractor", "no_video", "no_formats", "parse_failure", "format_unavailable", "unsupported")
@@ -311,9 +335,9 @@ def download(url: str, cfg: Config, workdir: Path) -> Video:
                 and challenge.code not in ("bot_check", "login_required"))
         ):
             error = challenge
-        log.warning("event=%s job=%s platform=%s reason=%s upstream_status=%s http_status=%s elapsed_s=%.2f",
+        log.warning("event=%s job=%s platform=%s route=%s reason=%s upstream_status=%s http_status=%s elapsed_s=%.2f",
                     "download.failed" if download_started else "extract.failed",
-                    job_id.get(), platform, error.code, error.upstream_status, error.http_status,
+                    job_id.get(), platform, route, error.code, error.upstream_status, error.http_status,
                     time.monotonic() - started)
         raise error from e
 
@@ -328,8 +352,8 @@ def download(url: str, cfg: Config, workdir: Path) -> Video:
     source = _downloaded_source(info, workdir)
     if cfg.max_download_mb and sum(p.stat().st_size for p in workdir.rglob("*") if p.is_file()) > cfg.max_download_mb * 1024 * 1024:
         raise _explain("TeleView_limit: download_size")
-    log.info("event=download.complete job=%s platform=%s bytes=%d elapsed_s=%.2f",
-             job_id.get(), platform, source.stat().st_size, time.monotonic() - started)
+    log.info("event=download.complete job=%s platform=%s route=%s bytes=%d elapsed_s=%.2f",
+             job_id.get(), platform, route, source.stat().st_size, time.monotonic() - started)
     processing_started = time.monotonic()
     log.info("event=process.start job=%s platform=%s", job_id.get(), platform)
     try:

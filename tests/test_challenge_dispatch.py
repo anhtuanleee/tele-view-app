@@ -10,12 +10,13 @@ from tele_view.post import Media, Post
 class ChallengeDispatch(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.app = object.__new__(TeleView)
-        self.app.cfg = SimpleNamespace(youtube_shorts_preview=True)
+        self.app.cfg = SimpleNamespace(youtube_shorts_preview=True, tiktok_proxy=None)
+        self.app.cfg.for_chat = Mock(return_value=self.app.cfg)
         self.app.cache = SimpleNamespace(get=Mock(return_value=None))
         self.app.send_video = AsyncMock()
         self.app.send_public_preview = AsyncMock()
         self.app.fetch_post = AsyncMock()
-        self.message = SimpleNamespace(answer=AsyncMock())
+        self.message = SimpleNamespace(answer=AsyncMock(), chat=SimpleNamespace(id=123))
 
     async def test_shorts_video_only_never_reports_thumbnail_as_video(self):
         self.app.cfg.youtube_shorts_preview = False
@@ -111,3 +112,13 @@ class ChallengeDispatch(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(logger.challenge)
         logger.warning("Sign in to confirm your age")
         self.assertEqual(logger.challenge.code, "age_restricted")
+
+
+    async def test_vpn_video_failure_does_not_try_direct_post_adapter(self):
+        self.app.cfg.tiktok_proxy = "http://vpngate:8888"
+        url = "https://www.tiktok.com/@test/video/123"
+        self.app.send_video.side_effect = explain_error("no video formats found")
+        with self.assertRaises(video.VideoError):
+            await self.app.send_social(self.message, url, "tiktok")
+        self.app.send_video.assert_awaited_once()
+        self.app.fetch_post.assert_not_awaited()
