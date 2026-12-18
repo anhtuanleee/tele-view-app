@@ -135,3 +135,7 @@ sudo docker exec "$BOT_CONTAINER" rm /app/data/cache-backup.sqlite3
 - Khi rollback, redeploy commit/branch trước đã biết chạy tốt bằng UI hoặc revert thay đổi qua Git; giữ data volume, kiểm tra schema và token cũ nếu cần.
 - Hạn mức CPU/RAM ở đây là đề xuất cho máy 4 GiB, không có bảo đảm với mọi video. Nếu RAM/CPU không đủ, ưu tiên video nhỏ và giảm số service đồng thời, không để swap thay thế RAM lâu dài.
 - Cấu hình đã tách riêng khỏi Dockerfile, docker-compose.yml và entrypoint.sh gốc. Không chạy Docker Stack cho file có build context. Chưa smoke test trên VPS thật; hoàn thành checklist mục 5 trước khi coi là production-ready.
+
+## Gateway VPN tùy chọn
+
+Xem [VPN-GATEWAY.md](VPN-GATEWAY.md) nếu cần cấu hình tuyến riêng cho video TikTok. Compose mặc định không phụ thuộc vào gateway.

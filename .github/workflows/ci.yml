@@ -25,7 +25,11 @@ jobs:
       - name: Validate production Compose
         env:
           BOT_TOKEN: "0:CI_TEST_ONLY"
-        run: docker compose -f compose.dokploy.yml config --quiet
+        run: |
+          docker compose -f compose.dokploy.yml config --quiet
+          docker compose -f compose.dokploy.vpn.yml config --quiet
+          docker compose -f compose.vpn-gate.yml config --quiet
+          python3 tests/check_compose.py
       - name: Build production image (ARM64)
         run: docker build --progress=plain -f Dockerfile.dokploy -t teleview-ci .
       - name: Unit and integration tests (no network, no token)

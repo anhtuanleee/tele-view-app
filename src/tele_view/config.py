@@ -1,7 +1,8 @@
 import os
 import shutil
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
 
@@ -38,6 +39,14 @@ class Config:
     cache_ttl_seconds: int = 0
     max_album_videos: int = 2
     youtube_shorts_preview: bool = False
+    tiktok_proxy: str | None = None
+    tiktok_proxy_chat_ids: frozenset[int] = frozenset()
+    proxy_timeout_seconds: int = 15
+
+    def for_chat(self, chat_id: int) -> "Config":
+        if self.tiktok_proxy_chat_ids and chat_id not in self.tiktok_proxy_chat_ids:
+            return replace(self, tiktok_proxy=None)
+        return self
 
     @property
     def max_upload_bytes(self) -> int:
@@ -53,6 +62,32 @@ def env_int(name: str, default: int, minimum: int, maximum: int) -> int:
     if not minimum <= value <= maximum:
         raise SystemExit(f"{name} phải nằm trong khoảng {minimum}–{maximum}")
     return value
+
+
+def _tiktok_proxy() -> str | None:
+    enabled = os.getenv("TIKTOK_PROXY_ENABLED", "false").strip().lower()
+    if enabled not in ("true", "false", "1", "0"):
+        raise SystemExit("TIKTOK_PROXY_ENABLED phải là true/false hoặc 1/0")
+    if enabled in ("false", "0"):
+        return None
+    value = os.getenv("TIKTOK_PROXY", "")
+    try:
+        url = urlsplit(value)
+        if (not value or any(c.isspace() or ord(c) < 32 for c in value)
+                or url.scheme != "http" or not url.hostname or not url.port
+                or url.username is not None or url.password is not None
+                or url.path not in ("", "/") or url.query or url.fragment):
+            raise ValueError
+    except ValueError:
+        raise SystemExit("TIKTOK_PROXY cần địa chỉ HTTP nội bộ, vd http://vpngate:8888") from None
+    return value
+
+
+def _proxy_chats() -> frozenset[int]:
+    try:
+        return frozenset(int(x) for x in os.getenv("TIKTOK_PROXY_CHAT_IDS", "").split(",") if x.strip())
+    except ValueError:
+        raise SystemExit("TIKTOK_PROXY_CHAT_IDS phải là danh sách chat ID phân cách bằng dấu phẩy") from None
 
 
 def load_config() -> Config:
@@ -101,4 +136,7 @@ def load_config() -> Config:
         cache_ttl_seconds=env_int("CACHE_TTL_SECONDS", 0, 0, 86400),
         max_album_videos=env_int("MAX_ALBUM_VIDEOS", 2, 1, 10),
         youtube_shorts_preview=bool(env_int("YOUTUBE_SHORTS_PREVIEW", 0, 0, 1)),
+        tiktok_proxy=_tiktok_proxy(),
+        tiktok_proxy_chat_ids=_proxy_chats(),
+        proxy_timeout_seconds=env_int("PROXY_TIMEOUT_SECONDS", 15, 5, 60),
     )

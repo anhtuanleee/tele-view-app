@@ -29,6 +29,8 @@ Máy cần có `ffmpeg`. Hoặc chạy bằng Docker: `docker compose up -d --bu
 
 ### VPS
 
+VPN Gateway tùy chọn dành cho video TikTok: [docs/VPN-GATEWAY.md](docs/VPN-GATEWAY.md).
+
 **Oracle 2 OCPU / 4 GiB + Dokploy:** dùng [docs/DEPLOY-DOKPLOY.md](docs/DEPLOY-DOKPLOY.md) và `compose.dokploy.yml`. Bản này giới hạn toàn bộ request, không chỉ FFmpeg: 1 job chạy, tối đa 8 job đang chờ/chạy toàn bot và 2 mỗi chat. API metadata dùng HTTP nhỏ, không cần browser. Xem thêm [docs/RESOURCE-PROFILE.md](docs/RESOURCE-PROFILE.md).
 
 

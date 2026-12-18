@@ -25,7 +25,7 @@ class DiagnosticTests(unittest.TestCase):
         self.assertNotIn("example.com", output)
 
     def test_extractor_failure_has_stage_status_and_job(self):
-        cfg = SimpleNamespace(max_video_seconds=900, min_free_mb=0, max_download_mb=0,
+        cfg = SimpleNamespace(tiktok_proxy=None, max_video_seconds=900, min_free_mb=0, max_download_mb=0,
                               cookies_file=None, cookies_from_browser=None, youtube_proxy=None)
         token = job_id.set("testjob")
         try:

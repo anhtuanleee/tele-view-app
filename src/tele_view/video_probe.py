@@ -9,7 +9,7 @@ from pathlib import Path
 
 from .config import load_config
 from .links import classify
-from .video import VideoError, _probe, download
+from .video import VideoError, _probe, download, download_route
 
 
 def main() -> int:
@@ -22,7 +22,7 @@ def main() -> int:
     cfg = load_config()
     started = time.monotonic()
     # No bot token, URLs with query parameters, or cookies in the JSON output.
-    result = {"platform": platform, "max_duration_s": cfg.max_video_seconds, "yt_dlp": version("yt-dlp"),
+    result = {"platform": platform, "route": download_route(cfg, args.url), "max_duration_s": cfg.max_video_seconds, "yt_dlp": version("yt-dlp"),
               "yt_dlp_ejs": version("yt-dlp-ejs")}
     try:
         with tempfile.TemporaryDirectory(dir=cfg.data_dir, prefix="probe-") as tmp:

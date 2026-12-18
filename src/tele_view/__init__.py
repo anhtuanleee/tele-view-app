@@ -332,6 +332,9 @@ class TeleView:
                 return
             if e.blocked or e.limit:
                 raise
+            if kind == "tiktok" and self.cfg.for_chat(message.chat.id).tiktok_proxy:
+                # A VPN failure must not silently switch to a second media route.
+                raise
             if kind == "youtube":
                 post = await public_preview.fetch(kind, url)
                 if post is not None:
@@ -402,7 +405,7 @@ class TeleView:
 
         await message.bot.send_chat_action(message.chat.id, ChatAction.UPLOAD_VIDEO)
         with tempfile.TemporaryDirectory(dir=self.cfg.data_dir) as tmp:
-            v = await asyncio.to_thread(video.download, source or url, self.cfg, Path(tmp))
+            v = await asyncio.to_thread(video.download, source or url, self.cfg.for_chat(message.chat.id), Path(tmp))
             if post is not None:
                 caption = await self.post_caption(post, url, label, CAPTION_LIMIT)
             else:
@@ -475,7 +478,7 @@ class TeleView:
                     continue
                 video_count += 1
                 try:
-                    v = await asyncio.to_thread(video.download, m.url, self.cfg, Path(tmp) / str(i))
+                    v = await asyncio.to_thread(video.download, m.url, self.cfg.for_chat(message.chat.id), Path(tmp) / str(i))
                 except video.VideoError as e:
                     # one bad item shouldn't sink the rest of the album
                     log.info("event=album.video_skipped job=%s platform=%s reason=%s upstream_status=%s",
