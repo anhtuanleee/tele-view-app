@@ -1,4 +1,4 @@
-"""Operator-only diagnostic: download one authorized public Shorts video, no Telegram upload."""
+"""Operator-only diagnostic: download one authorized public Shorts or TikTok video, no Telegram upload."""
 import argparse
 import json
 import logging
@@ -14,14 +14,15 @@ from .video import VideoError, _probe, download
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("url", help="A public YouTube Shorts URL that you are permitted to download")
+    parser.add_argument("url", help="A public YouTube Shorts or TikTok URL that you are permitted to download")
     args = parser.parse_args()
-    if classify(args.url) != "youtube":
-        parser.error("Requires a YouTube Shorts URL")
+    platform = classify(args.url)
+    if platform not in ("youtube", "tiktok"):
+        parser.error("Requires a YouTube Shorts or TikTok URL")
     cfg = load_config()
     started = time.monotonic()
     # No bot token, URLs with query parameters, or cookies in the JSON output.
-    result = {"platform": "youtube", "yt_dlp": version("yt-dlp"),
+    result = {"platform": platform, "max_duration_s": cfg.max_video_seconds, "yt_dlp": version("yt-dlp"),
               "yt_dlp_ejs": version("yt-dlp-ejs")}
     try:
         with tempfile.TemporaryDirectory(dir=cfg.data_dir, prefix="probe-") as tmp:
@@ -34,7 +35,8 @@ def main() -> int:
                           audio_codec=next((s["codec_name"] for s in info["streams"]
                                             if s["codec_type"] == "audio"), None))
     except VideoError as e:
-        result.update(status="video_failed", reason=e.code, message=str(e))
+        result.update(status="video_failed", reason=e.code, message=str(e),
+                      upstream_status=e.upstream_status, http_status=e.http_status)
     except Exception:
         # Avoid printing exception strings with URL/cookies.
         result.update(status="video_failed", reason="runtime_error",

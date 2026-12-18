@@ -4,6 +4,7 @@ import logging
 import re
 import tempfile
 import time
+from uuid import uuid4
 from html import escape, unescape
 from pathlib import Path
 
@@ -31,6 +32,7 @@ from .links import PLATFORM_LABELS, PREVIEW_ONLY, classify, expected_media, extr
 from .post import Post
 from .media_errors import public_challenge_fallback, public_post_fallback
 from .translate import Translation, translate
+from .telemetry import job_id
 
 log = logging.getLogger("tele_view")
 
@@ -135,6 +137,26 @@ def _error_text(kind: str, error: Exception) -> str:
     return f"⚠️ <b>{title}</b>\n{reason}"
 
 
+def _telegram_error_reason(error: Exception) -> str:
+    """Useful categories without printing raw Telegram descriptions (may include secrets)."""
+    if isinstance(error, TelegramNetworkError):
+        return "telegram_network"
+    if isinstance(error, TelegramBadRequest):
+        description = str(error).lower()
+        for needles, code in (
+            (("file is too big", "file too large", "request entity too large"), "telegram_file_too_large"),
+            (("can't parse entities", "caption is too long", "message is too long"), "telegram_caption_invalid"),
+            (("video_content_type_invalid", "video content type invalid", "wrong type of the web page content"), "telegram_media_invalid"),
+            (("chat not found", "message to be replied not found"), "telegram_destination_invalid"),
+        ):
+            if any(needle in description for needle in needles):
+                return code
+        return "telegram_bad_request"
+    if isinstance(error, TelegramAPIError):
+        return "telegram_api"
+    return "runtime_error"
+
+
 async def _delete_later(message: Message, delay: float) -> None:
     await asyncio.sleep(delay)
     with contextlib.suppress(TelegramAPIError):
@@ -192,22 +214,35 @@ class TeleView:
             self.processing += 1
             self._chat_pending[chat_id] = self._chat_pending.get(chat_id, 0) + 1
             status = None
+            token = job_id.set(uuid4().hex[:12])
+            queued_at = time.monotonic()
+            log.info("event=job.queued job=%s platform=%s pending=%d", job_id.get(), kind, self.processing)
             try:
                 async with self.jobs:
                     self.active += 1
+                    log.info("event=job.start job=%s platform=%s wait_s=%.2f", job_id.get(), kind,
+                             time.monotonic() - queued_at)
                     try:
                         if self.cache.get(url) is None:
                             status = await message.reply(f"⏳ Đang xử lý {PLATFORM_LABELS[kind]}…", disable_notification=True)
                         await self.send_with_retry(message, url, kind)
                         self.succeeded += 1
+                        # A completed handler can also have returned photos or an explicit preview.
+                        # Only upload.complete confirms a video upload.
+                        log.info("event=job.handled job=%s platform=%s elapsed_s=%.2f", job_id.get(), kind,
+                                 time.monotonic() - queued_at)
                     finally:
                         self.active -= 1
             except Exception as e:
                 self.failed += 1
                 if isinstance(e, video.VideoError):
-                    log.info("gave up on %s: reason=%s message=%s", kind, e.code, e)
+                    log.warning("event=job.failed job=%s platform=%s reason=%s upstream_status=%s http_status=%s elapsed_s=%.2f",
+                                job_id.get(), kind, e.code, e.upstream_status, e.http_status,
+                                time.monotonic() - queued_at)
                 else:
-                    log.exception("failed on %s", kind)
+                    log.warning("event=job.failed job=%s platform=%s reason=%s error_type=%s elapsed_s=%.2f",
+                                job_id.get(), kind, _telegram_error_reason(e), type(e).__name__,
+                                time.monotonic() - queued_at)
                 reply = await message.reply(_error_text(kind, e), disable_notification=True)
                 if len(self.cleanups) < self.cfg.max_pending_jobs * 2:
                     task = asyncio.create_task(_delete_later(reply, ERROR_TTL))
@@ -218,9 +253,12 @@ class TeleView:
                 self._chat_pending[chat_id] -= 1
                 if not self._chat_pending[chat_id]:
                     del self._chat_pending[chat_id]
-                if status:
-                    with contextlib.suppress(TelegramAPIError):
-                        await status.delete()
+                try:
+                    if status:
+                        with contextlib.suppress(TelegramAPIError):
+                            await status.delete()
+                finally:
+                    job_id.reset(token)
 
     async def send_with_retry(self, message: Message, url: str, kind: str) -> None:
         """send_social, tried again when it fails for a reason that may pass: a timeout, a dropped connection…"""
@@ -233,7 +271,8 @@ class TeleView:
             except TelegramNetworkError as e:
                 if attempt == ATTEMPTS:
                     raise
-                log.warning("attempt %d/%d on %s failed (%s), retrying", attempt, ATTEMPTS, url, e)
+                log.warning("event=job.retry job=%s platform=%s attempt=%d max_attempts=%d reason=%s",
+                            job_id.get(), kind, attempt, ATTEMPTS, _telegram_error_reason(e))
                 await asyncio.sleep(RETRY_DELAY)
 
     async def send_social(self, message: Message, url: str, kind: str) -> None:
@@ -311,7 +350,7 @@ class TeleView:
             post = await self.fetch_post(kind, url)
             if post is None:
                 raise
-            log.info("public post fallback: platform=%s reason=%s", kind, e.code)
+            log.info("event=post.fallback job=%s platform=%s reason=%s", job_id.get(), kind, e.code)
             # only a video link proves there was a video; other posts may simply have none
             if expect == "video" and not post.videos:
                 post.note = f"🎬 Không tải được video: {e}"
@@ -369,21 +408,30 @@ class TeleView:
             else:
                 caption = _video_caption(v, url, label, await self.translate(_video_text(v)))
             size_mb = v.path.stat().st_size / 1024 / 1024
-            log.info("uploading %s (%.1fMB, %ds)", url, size_mb, v.duration)
+            timeout = max(MIN_UPLOAD_TIMEOUT, int(size_mb * UPLOAD_SECONDS_PER_MB))
+            log.info("event=upload.start job=%s platform=%s bytes=%d duration_s=%d timeout_s=%d",
+                     job_id.get(), classify(url), v.path.stat().st_size, v.duration, timeout)
             started = time.monotonic()
-            sent = await message.bot(
-                message.answer_video(
-                    FSInputFile(v.path),
-                    caption=caption,
-                    duration=v.duration or None,
-                    width=v.width,
-                    height=v.height,
-                    supports_streaming=True,
-                    reply_parameters=reply,
-                ),
-                request_timeout=max(MIN_UPLOAD_TIMEOUT, int(size_mb * UPLOAD_SECONDS_PER_MB)),
-            )
-            log.info("uploaded %s in %.0fs", url, time.monotonic() - started)
+            try:
+                sent = await message.bot(
+                    message.answer_video(
+                        FSInputFile(v.path),
+                        caption=caption,
+                        duration=v.duration or None,
+                        width=v.width,
+                        height=v.height,
+                        supports_streaming=True,
+                        reply_parameters=reply,
+                    ),
+                    request_timeout=timeout,
+                )
+            except TelegramAPIError as e:
+                log.warning("event=upload.failed job=%s platform=%s reason=%s error_type=%s elapsed_s=%.2f",
+                            job_id.get(), classify(url), _telegram_error_reason(e),
+                            type(e).__name__, time.monotonic() - started)
+                raise
+            log.info("event=upload.complete job=%s platform=%s has_video=%s elapsed_s=%.2f",
+                     job_id.get(), classify(url), bool(sent.video), time.monotonic() - started)
         if sent.video:
             self.cache.put(url, "video", sent.video.file_id, caption)
 
@@ -430,7 +478,8 @@ class TeleView:
                     v = await asyncio.to_thread(video.download, m.url, self.cfg, Path(tmp) / str(i))
                 except video.VideoError as e:
                     # one bad item shouldn't sink the rest of the album
-                    log.info("skipped a video in %s: %s", label, e)
+                    log.info("event=album.video_skipped job=%s platform=%s reason=%s upstream_status=%s",
+                             job_id.get(), classify(url), e.code, e.upstream_status)
                     skipped += 1
                     continue
                 items.append(InputMediaVideo(
@@ -444,12 +493,24 @@ class TeleView:
             fits = _visible_len(caption) <= CAPTION_LIMIT
             # aiogram types are frozen, so the caption goes in with a copy of the first item
             items[0] = items[0].model_copy(update={"caption": caption if fits else None})
-            if len(items) == 1:
-                first = items[0]
-                send = message.answer_photo if isinstance(first, InputMediaPhoto) else message.answer_video
-                await send(first.media, caption=first.caption, reply_parameters=reply)
-            else:
-                await message.answer_media_group(items, reply_parameters=reply)
+            log.info("event=upload.album_start job=%s platform=%s items=%d videos=%d",
+                     job_id.get(), classify(url), len(items),
+                     sum(isinstance(item, InputMediaVideo) for item in items))
+            started = time.monotonic()
+            try:
+                if len(items) == 1:
+                    first = items[0]
+                    send = message.answer_photo if isinstance(first, InputMediaPhoto) else message.answer_video
+                    await send(first.media, caption=first.caption, reply_parameters=reply)
+                else:
+                    await message.answer_media_group(items, reply_parameters=reply)
+            except TelegramAPIError as e:
+                log.warning("event=upload.album_failed job=%s platform=%s reason=%s error_type=%s elapsed_s=%.2f",
+                            job_id.get(), classify(url), _telegram_error_reason(e),
+                            type(e).__name__, time.monotonic() - started)
+                raise
+            log.info("event=upload.album_complete job=%s platform=%s items=%d elapsed_s=%.2f",
+                     job_id.get(), classify(url), len(items), time.monotonic() - started)
         if not fits:
             await message.answer(caption, link_preview_options=LinkPreviewOptions(is_disabled=True))
 
@@ -477,7 +538,9 @@ async def run() -> None:
         await app.handle(message)
 
     me = await bot.get_me()
-    log.info("running as @%s (upload limit %dMB)", me.username, cfg.max_upload_bytes // 1024 // 1024)
+    log.info("event=bot.ready username=@%s upload_limit_mib=%d max_duration_s=%d max_jobs=%d cache_ttl_s=%d",
+             me.username, cfg.max_upload_bytes // 1024 // 1024, cfg.max_video_seconds,
+             cfg.max_jobs, cfg.cache_ttl_seconds)
     health = Health(bot, me.username, app.stats) if cfg.port else None
     if health:
         await health.start(cfg.port)

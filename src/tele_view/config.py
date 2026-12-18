@@ -31,7 +31,7 @@ class Config:
     max_pending_jobs: int = 8
     max_per_chat_pending: int = 2
     max_download_mb: int = 0  # 0 disables the per-video download size cap
-    max_video_seconds: int = 600
+    max_video_seconds: int = 900
     ffmpeg_threads: int = 1
     ffmpeg_timeout: int = 0  # 0 disables the total transcode timeout
     min_free_mb: int = 512
@@ -94,7 +94,7 @@ def load_config() -> Config:
         max_pending_jobs=env_int("MAX_PENDING_JOBS", 8, 1, 64),
         max_per_chat_pending=env_int("MAX_PER_CHAT_PENDING", 2, 1, 16),
         max_download_mb=env_int("MAX_DOWNLOAD_MB", 0, 0, 2048),
-        max_video_seconds=env_int("MAX_VIDEO_SECONDS", 600, 30, 7200),
+        max_video_seconds=env_int("MAX_VIDEO_SECONDS", 900, 30, 7200),
         ffmpeg_threads=env_int("FFMPEG_THREADS", 1, 1, 8),
         ffmpeg_timeout=env_int("FFMPEG_TIMEOUT", 0, 0, 1800),
         min_free_mb=env_int("MIN_FREE_MB", 512, 128, 16384),

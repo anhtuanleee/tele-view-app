@@ -1,16 +1,20 @@
 """Conservative classification of extractor messages, not proof of access rights."""
+import re
 
 
 class VideoError(Exception):
     """A failure whose message is safe to show users as is."""
 
     def __init__(self, message: str, no_video: bool = False, *, blocked: bool = False,
-                 limit: bool = False, code: str = "unknown"):
+                 limit: bool = False, code: str = "unknown",
+                 upstream_status: int | None = None, http_status: int | None = None):
         super().__init__(message)
         self.no_video = no_video
         self.blocked = blocked
         self.limit = limit
         self.code = code
+        self.upstream_status = upstream_status
+        self.http_status = http_status
 
 
 # Specific access restrictions must win over generic login/bot-check wording.
@@ -68,6 +72,12 @@ RULES = (
 
 def explain_error(error: str) -> VideoError:
     lowered = error.lower()
+    # Only extract numeric codes from known error shapes; never log raw
+    # exception text, signed URLs, cookies, tokens, or request headers.
+    status = re.search(r"\[tiktok\][^\r\n]{0,200}?\bstatus code\s+(\d{5})(?!\d)", lowered)
+    http = re.search(r"\b(?:http (?:error|status)(?: code)?|status code)\s+([1-5]\d{2})(?!\d)", lowered)
+    details = {"upstream_status": int(status[1]) if status else None,
+               "http_status": int(http[1]) if http else None}
     if "teleview_limit:" in lowered:
         # Only these internal markers produce specific user-facing messages.
         # Extractor text itself may contain sensitive URLs or headers.
@@ -78,12 +88,19 @@ def explain_error(error: str) -> VideoError:
             ("disk_space", "disk_space", "VPS không còn đủ dung lượng trống để xử lý video."),
         ):
             if f"teleview_limit: {marker}" in lowered:
-                return VideoError(message, limit=True, code=code)
+                return VideoError(message, limit=True, code=code, **details)
         return VideoError("Video vượt ngân sách xử lý của VPS.", limit=True, code="limit")
     for code, needles, reason, blocked, no_video in RULES:
+        # 10231 is observed on region-limited TikTok posts, but it is not
+        # a public, authoritative code mapping. Do not assert a definite cause.
+        if code == "geo_restricted" and details["upstream_status"] == 10231:
+            return VideoError(
+                "TikTok không cung cấp video từ kết nối hiện tại (mã 10231). Có thể bị giới hạn theo khu vực.",
+                blocked=True, code="tiktok_10231", **details,
+            )
         if any(n in lowered for n in needles):
-            return VideoError(reason, no_video, blocked=blocked, code=code)
-    return VideoError("Không tải được video từ link này.")
+            return VideoError(reason, no_video, blocked=blocked, code=code, **details)
+    return VideoError("Không tải được video từ link này.", **details)
 
 
 def public_challenge_fallback(kind: str, error: VideoError) -> bool:

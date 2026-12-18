@@ -37,14 +37,14 @@ class ContentLimitTests(unittest.TestCase):
         self.assertIsNone(run.call_args.kwargs["timeout"])
 
     def test_large_input_transcodes_and_long_video_rejected(self):
-        cfg = SimpleNamespace(max_upload_bytes=49*1024*1024, max_video_seconds=600,
+        cfg = SimpleNamespace(max_upload_bytes=49*1024*1024, max_video_seconds=900,
                               max_download_mb=0, ffmpeg_threads=1, ffmpeg_timeout=0, min_free_mb=128)
         with tempfile.TemporaryDirectory() as tmp:
             src = Path(tmp) / "large.mp4"
             # Sparse file tests input-size logic without allocating 129 MiB.
             with src.open("wb") as f:
                 f.truncate(129 * 1024 * 1024)
-            info = {"format": {"duration": "600"}, "streams": [
+            info = {"format": {"duration": "900"}, "streams": [
                 {"codec_type": "video", "codec_name": "h264"},
                 {"codec_type": "audio", "codec_name": "aac"},
             ]}
@@ -56,13 +56,13 @@ class ContentLimitTests(unittest.TestCase):
                 out = _make_telegram_friendly(src, cfg)
                 self.assertEqual(out.read_bytes(), b"fixture")
                 self.assertIn("libx264", ffmpeg.call_args.args[0])
-                info["format"]["duration"] = "600.1"
+                info["format"]["duration"] = "900.1"
                 with self.assertRaises(VideoError) as caught:
                     _make_telegram_friendly(src, cfg)
                 self.assertEqual(caught.exception.code, "duration_limit")
 
     def test_disk_reserve_is_not_a_file_size_cap(self):
-        cfg = SimpleNamespace(max_upload_bytes=49*1024*1024, max_video_seconds=600,
+        cfg = SimpleNamespace(max_upload_bytes=49*1024*1024, max_video_seconds=900,
                               max_download_mb=0, ffmpeg_threads=1, ffmpeg_timeout=0, min_free_mb=512)
         with tempfile.TemporaryDirectory() as tmp:
             src = Path(tmp) / "video.mp4"
@@ -78,7 +78,7 @@ class ContentLimitTests(unittest.TestCase):
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "ffmpeg unavailable")
 class VideoOutputTests(unittest.TestCase):
     def test_real_mp4_remux_and_transcode(self):
-        cfg = SimpleNamespace(max_upload_bytes=49*1024*1024, max_video_seconds=600,
+        cfg = SimpleNamespace(max_upload_bytes=49*1024*1024, max_video_seconds=900,
                               max_download_mb=0, ffmpeg_threads=1, ffmpeg_timeout=0, min_free_mb=128)
         with tempfile.TemporaryDirectory() as tmp:
             for codec, ext in (("libx264", "mp4"), ("mpeg4", "avi")):
@@ -104,7 +104,7 @@ class VideoOutputTests(unittest.TestCase):
                                   text=True, check=True, timeout=10).stdout
         if "libx265" not in encoders or "libopus" not in encoders:
             self.skipTest("HEVC/Opus encoders unavailable")
-        cfg = SimpleNamespace(max_upload_bytes=49*1024*1024, max_video_seconds=600,
+        cfg = SimpleNamespace(max_upload_bytes=49*1024*1024, max_video_seconds=900,
                               max_download_mb=0, ffmpeg_threads=1, ffmpeg_timeout=0, min_free_mb=128)
         with tempfile.TemporaryDirectory() as tmp:
             src = Path(tmp) / "hevc.mkv"
@@ -124,12 +124,12 @@ class VideoOutputTests(unittest.TestCase):
 
 class RegressionTests(unittest.TestCase):
     def test_unknown_container_duration_uses_stream_time(self):
-        cfg = SimpleNamespace(max_video_seconds=600)
+        cfg = SimpleNamespace(max_video_seconds=900)
         info = {"format": {"duration": "N/A"}, "streams": [
             {"codec_type": "video", "duration_ts": 90000, "time_base": "1/3000"},
         ]}
         self.assertEqual(_checked_duration(info, cfg), 30)
-        info["streams"][0]["duration_ts"] = 1800300
+        info["streams"][0]["duration_ts"] = 2700300
         with self.assertRaises(VideoError) as caught:
             _checked_duration(info, cfg)
         self.assertEqual(caught.exception.code, "duration_limit")
@@ -153,7 +153,7 @@ class RegressionTests(unittest.TestCase):
             self.assertEqual(_downloaded_source({"filepath": str(final)}, directory), final)
 
     def test_hevc_and_non_aac_use_video_copy(self):
-        cfg = SimpleNamespace(max_upload_bytes=49*1024*1024, max_video_seconds=600,
+        cfg = SimpleNamespace(max_upload_bytes=49*1024*1024, max_video_seconds=900,
                               max_download_mb=0, ffmpeg_threads=1, ffmpeg_timeout=0, min_free_mb=128)
         with tempfile.TemporaryDirectory() as tmp:
             src = Path(tmp) / "input.mp4"
@@ -172,7 +172,7 @@ class RegressionTests(unittest.TestCase):
                 self.assertEqual(args[args.index("-tag:v") + 1], "hvc1")
 
     def test_failed_remux_falls_back_to_transcode(self):
-        cfg = SimpleNamespace(max_upload_bytes=49*1024*1024, max_video_seconds=600,
+        cfg = SimpleNamespace(max_upload_bytes=49*1024*1024, max_video_seconds=900,
                               max_download_mb=0, ffmpeg_threads=1, ffmpeg_timeout=0, min_free_mb=128)
         with tempfile.TemporaryDirectory() as tmp:
             src = Path(tmp) / "input.mp4"

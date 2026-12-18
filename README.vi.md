@@ -64,7 +64,7 @@ Cứ 60 giây bot gọi thử Telegram một lần. Nếu mất kết nối quá
 
 ## Giới hạn và cách nâng
 
-- **Video tối đa 50MB** khi dùng Bot API thường. Video lớn hơn sẽ tự nén xuống 720p. VPS từ chối video trên 10 phút và livestream. Không giới hạn cứng dung lượng tải xuống hoặc tổng thời gian encode; giữ dự trữ ổ đĩa và giới hạn upload Telegram.
+- **Video tối đa 50MB** khi dùng Bot API thường. Video lớn hơn sẽ tự nén xuống 720p. VPS từ chối video trên 15 phút và livestream. Không giới hạn cứng dung lượng tải xuống hoặc tổng thời gian encode; giữ dự trữ ổ đĩa và giới hạn upload Telegram.
   Local Bot API có giới hạn upload cao hơn, nhưng vẫn chịu ngân sách tải/nén của ứng dụng. Muốn dùng Local Bot API: lấy `api_id`/`api_hash` ở <https://my.telegram.org>, thêm `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`, `BOT_API_URL=http://telegram-bot-api:8081` vào `.env`, rồi chạy `docker compose --profile local up -d --build`.
 - **Douyin** bắt buộc có cookie: đặt `COOKIES_FROM_BROWSER=chrome` (khi chạy trên máy có Chrome) hoặc xuất `cookies.txt` (định dạng Netscape) rồi đặt `COOKIES_FILE`. Facebook/TikTok riêng tư cũng cần cookie.
 - **Instagram, Reddit, YouTube** hay chặn IP máy chủ (Render, VPS). Nếu trên server bị lỗi đòi đăng nhập hoặc "not a bot", thêm cookie theo cách trên.
