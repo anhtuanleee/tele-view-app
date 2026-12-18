@@ -98,7 +98,8 @@ class ChallengeDispatch(unittest.IsolatedAsyncioTestCase):
     async def test_no_fallback_for_tiktok_blocked_or_limit(self):
         url = "https://www.tiktok.com/@test/video/123"
         for reason in ("confirm your age", "no video formats: HTTP Error 403",
-                       "cannot parse data: private video", "TeleView_limit: duration"):
+                       "cannot parse data: private video", "TeleView_limit: duration",
+                       "[TikTok] 123: Video not available, status code 10231"):
             self.app.send_video.side_effect = explain_error(reason)
             with self.assertRaises(video.VideoError):
                 await self.app.send_social(self.message, url, "tiktok")

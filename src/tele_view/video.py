@@ -3,6 +3,7 @@ import logging
 import shutil
 import subprocess
 import math
+import time
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
@@ -14,6 +15,7 @@ from .config import Config
 from .links import classify, is_youtube
 from .limits import reject_info
 from .media_errors import VideoError, explain_error as _explain
+from .telemetry import job_id
 
 log = logging.getLogger(__name__)
 
@@ -42,13 +44,14 @@ class Video:
 
 
 class _YdlLogger:
-    """yt-dlp prints errors to stderr on its own; keep its output at debug, download() logs failures once."""
+    """Capture structured diagnostics instead of raw yt-dlp text (may contain secrets)."""
 
     def __init__(self):
         self.challenge = None
 
     def debug(self, msg: str) -> None:
-        log.debug(msg)
+        # Never log raw extractor diagnostics, even at DEBUG.
+        pass
 
     def warning(self, msg: str) -> None:
         # YouTube's real failure reasons (bot checks, blocked clients) only show up as warnings
@@ -62,7 +65,7 @@ class _YdlLogger:
                                          "po token provider is not available",
                                          "po token is not available")
         ) and not any(text in lowered for text in ("sign in", "log in", "login required", "authentication required", "private video")):
-            log.warning(msg)
+            log.warning("event=extract.warning job=%s reason=format_or_token_warning", job_id.get())
             return
         # A player may fail with a generic extractor error after reporting a challenge.
         # Keep explicit restrictions (if present) ahead of a generic login/bot challenge.
@@ -72,7 +75,8 @@ class _YdlLogger:
                 and error.code not in ("bot_check", "login_required")
             ):
                 self.challenge = error
-        log.warning(msg)
+        log.warning("event=extract.warning job=%s reason=%s upstream_status=%s http_status=%s",
+                    job_id.get(), error.code, error.upstream_status, error.http_status)
 
     info = error = debug
 
@@ -167,10 +171,10 @@ def _ffmpeg(args: list[str], cfg: Config) -> None:
                                "-threads", str(cfg.ffmpeg_threads), "-filter_threads", "1", *args],
                               capture_output=True, text=True, timeout=cfg.ffmpeg_timeout or None)
     except subprocess.TimeoutExpired as e:
-        raise VideoError("Xử lý video quá thời gian cho phép của VPS.", limit=True) from e
+        raise VideoError("Xử lý video quá thời gian cho phép của VPS.", limit=True, code="ffmpeg_timeout") from e
     if proc.returncode != 0:
-        log.warning("ffmpeg failed: %s", proc.stderr.strip()[-500:])
-        raise VideoError("Không xử lý được file video này.")
+        log.warning("event=ffmpeg.failed job=%s exit_code=%d", job_id.get(), proc.returncode)
+        raise VideoError("Không xử lý được file video này.", code="ffmpeg_failed")
 
 
 def _make_telegram_friendly(src: Path, cfg: Config) -> Path:
@@ -202,9 +206,10 @@ def _make_telegram_friendly(src: Path, cfg: Config) -> Path:
         except VideoError as error:
             if error.limit:
                 raise
-            log.info("remux failed; trying compatible H.264 transcode")
+            log.info("event=process.remux_fallback job=%s reason=%s", job_id.get(), error.code)
         else:
             if dst.is_file() and 0 < dst.stat().st_size <= max_bytes:
+                log.info("event=process.remux job=%s bytes=%d", job_id.get(), dst.stat().st_size)
                 return dst
         # A failed remux or overhead can require a full re-encode.
         dst.unlink(missing_ok=True)
@@ -213,6 +218,7 @@ def _make_telegram_friendly(src: Path, cfg: Config) -> Path:
     if video_kbps < 150:
         raise VideoError(f"Video quá dài ({int(duration // 60)} phút) so với giới hạn upload.", limit=True)
     video_kbps = min(video_kbps, 2500)
+    log.info("event=process.transcode job=%s target_kbps=%d duration_s=%.2f", job_id.get(), video_kbps, duration)
     _ffmpeg([
         "-i", str(src),
         "-map", "0:v:0", "-map", "0:a:0?",
@@ -257,7 +263,11 @@ def _downloaded_source(info: dict, workdir: Path) -> Path:
 
 def download(url: str, cfg: Config, workdir: Path) -> Video:
     """Blocking: run via asyncio.to_thread."""
-    if classify(url) == "youtube":
+    platform = classify(url) or "direct_media"
+    started = time.monotonic()
+    log.info("event=extract.start job=%s platform=%s max_duration_s=%d",
+             job_id.get(), platform, cfg.max_video_seconds)
+    if platform == "youtube":
         # Remove tracking; use the canonical Shorts URL. Keep classification as Shorts.
         key = urlparse(url).path.rstrip("/").rsplit("/", 1)[-1]
         url = f"https://www.youtube.com/shorts/{key}"
@@ -265,6 +275,7 @@ def download(url: str, cfg: Config, workdir: Path) -> Video:
     if shutil.disk_usage(workdir).free < cfg.min_free_mb * 1024 * 1024:
         raise _explain("TeleView_limit: disk_space")
     rejected = None
+    download_started = False
 
     def match_filter(info, *, incomplete=False):
         nonlocal rejected
@@ -272,6 +283,10 @@ def download(url: str, cfg: Config, workdir: Path) -> Video:
         return rejected
 
     def progress(data):
+        nonlocal download_started
+        if not download_started and data.get("status") in ("downloading", "finished"):
+            download_started = True
+            log.info("event=download.start job=%s platform=%s", job_id.get(), platform)
         # No total elapsed-time cutoff. Stop only for a prohibited video or
         # depleted disk; optional local download caps still work if enabled.
         reason = reject_info(data.get("info_dict") or {}, cfg)
@@ -296,7 +311,10 @@ def download(url: str, cfg: Config, workdir: Path) -> Video:
                 and challenge.code not in ("bot_check", "login_required"))
         ):
             error = challenge
-        log.warning("yt-dlp download failed: reason=%s", error.code)
+        log.warning("event=%s job=%s platform=%s reason=%s upstream_status=%s http_status=%s elapsed_s=%.2f",
+                    "download.failed" if download_started else "extract.failed",
+                    job_id.get(), platform, error.code, error.upstream_status, error.http_status,
+                    time.monotonic() - started)
         raise error from e
 
     if rejected:
@@ -310,18 +328,28 @@ def download(url: str, cfg: Config, workdir: Path) -> Video:
     source = _downloaded_source(info, workdir)
     if cfg.max_download_mb and sum(p.stat().st_size for p in workdir.rglob("*") if p.is_file()) > cfg.max_download_mb * 1024 * 1024:
         raise _explain("TeleView_limit: download_size")
+    log.info("event=download.complete job=%s platform=%s bytes=%d elapsed_s=%.2f",
+             job_id.get(), platform, source.stat().st_size, time.monotonic() - started)
+    processing_started = time.monotonic()
+    log.info("event=process.start job=%s platform=%s", job_id.get(), platform)
     try:
         path = _make_telegram_friendly(source, cfg)
         probe = _probe(path)
+        actual_duration = _checked_duration(probe, cfg)
+        vstream = next((s for s in probe["streams"] if s.get("codec_type") == "video"), None)
+        if vstream is None or vstream.get("codec_name") not in ("h264", "hevc"):
+            raise VideoError("File đầu ra không có video hợp lệ.", code="output_invalid")
+    except VideoError as e:
+        log.warning("event=process.failed job=%s platform=%s reason=%s elapsed_s=%.2f",
+                    job_id.get(), platform, e.code, time.monotonic() - processing_started)
+        raise
     except (subprocess.SubprocessError, OSError, ValueError) as e:
-        raise VideoError("Không xử lý được file video này.") from e
-    actual_duration = _checked_duration(probe, cfg)
-    vstream = next((s for s in probe["streams"] if s.get("codec_type") == "video"), None)
-    if vstream is None or vstream.get("codec_name") not in ("h264", "hevc"):
-        raise VideoError("File đầu ra không có video hợp lệ.", code="output_invalid")
-    log.info("video ready: platform=%s width=%s height=%s bytes=%d codec=%s",
-             classify(url), vstream.get("width"), vstream.get("height"), path.stat().st_size,
-             vstream.get("codec_name"))
+        log.warning("event=process.failed job=%s platform=%s reason=processing_error error_type=%s elapsed_s=%.2f",
+                    job_id.get(), platform, type(e).__name__, time.monotonic() - processing_started)
+        raise VideoError("Không xử lý được file video này.", code="processing_error") from e
+    log.info("event=video.ready job=%s platform=%s duration_s=%.2f width=%s height=%s bytes=%d codec=%s elapsed_s=%.2f",
+             job_id.get(), platform, actual_duration, vstream.get("width"), vstream.get("height"),
+             path.stat().st_size, vstream.get("codec_name"), time.monotonic() - processing_started)
     return Video(
         path=path,
         title=(info.get("title") or "").strip(),

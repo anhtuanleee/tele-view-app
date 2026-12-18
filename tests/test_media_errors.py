@@ -55,3 +55,23 @@ class MediaErrors(unittest.TestCase):
                        "TeleView_limit: duration", "TeleView_limit: livestream"):
             self.assertFalse(public_post_fallback("tiktok", explain_error(reason)), reason)
         self.assertFalse(public_post_fallback("youtube", explain_error("no video formats found")))
+
+    def test_tiktok_status_10231_is_not_generic_or_retryable(self):
+        error = explain_error("ERROR: [TikTok] 7720031034259098898: Video not available, status code 10231; please report this issue")
+        self.assertEqual(error.code, "tiktok_10231")
+        self.assertEqual(error.upstream_status, 10231)
+        self.assertIsNone(error.http_status)
+        self.assertTrue(error.blocked)
+        self.assertFalse(public_post_fallback("tiktok", error))
+        self.assertIn("Có thể", str(error))
+        self.assertEqual(explain_error("ERROR: [Other] Video not available, status code 10231").code, "unavailable")
+        self.assertEqual(explain_error("[TikTok] Video not available, status code 102310").code, "unavailable")
+
+    def test_numeric_status_is_safe_and_distinct_from_http(self):
+        error = explain_error("HTTP Error 403: Forbidden https://example.com/?secret=private")
+        self.assertEqual(error.http_status, 403)
+        self.assertIsNone(error.upstream_status)
+        self.assertNotIn("secret", str(error))
+        error = explain_error("[TikTok] 123: Video not available, status code 10204")
+        self.assertEqual(error.code, "unavailable")
+        self.assertEqual(error.upstream_status, 10204)

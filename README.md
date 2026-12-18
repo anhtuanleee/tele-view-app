@@ -64,7 +64,7 @@ The bot checks its connection to Telegram every 60 seconds. If Telegram has been
 
 ## Limits and how to raise them
 
-- **Videos up to 50MB** with the regular Bot API. Larger videos are compressed to 720p automatically. The VPS profile rejects videos over 10 minutes and livestreams. No fixed input size or total encoding-time cap; disk reserve and Telegram upload limits still apply.
+- **Videos up to 50MB** with the regular Bot API. Larger videos are compressed to 720p automatically. The VPS profile rejects videos over 15 minutes and livestreams. No fixed input size or total encoding-time cap; disk reserve and Telegram upload limits still apply.
   The Local Bot API has a higher upload limit but app download/encoding budgets still apply. To use it: get an `api_id`/`api_hash` at <https://my.telegram.org>, add `TELEGRAM_API_ID`, `TELEGRAM_API_HASH` and `BOT_API_URL=http://telegram-bot-api:8081` to `.env`, then run `docker compose --profile local up -d --build`.
 - **Douyin** requires cookies: set `COOKIES_FROM_BROWSER=chrome` (on a machine with Chrome) or export a `cookies.txt` (Netscape format) and set `COOKIES_FILE`. Private Facebook/TikTok videos need cookies too.
 - **Instagram, Reddit, YouTube** often block server IPs (Render, VPS). If downloads fail there with a login or "not a bot" error, add cookies the same way.

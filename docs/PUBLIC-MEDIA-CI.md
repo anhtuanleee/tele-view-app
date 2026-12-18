@@ -27,7 +27,7 @@ phiên bản không bảo đảm khắc phục. Chỉ xử lý nội dung có qu
 | Instagram báo đăng nhập hoặc chống bot | Thông báo đúng lý do và link gốc; không đoán video bị giới hạn tuổi |
 | Age restriction, private, geo restriction, 403, 429, nội dung bị xoá | Dừng, không thử đường tải thay thế |
 | Lỗi extractor không xác định | Thông báo lỗi kỹ thuật; Shorts chỉ thử oEmbed nếu bật tùy chọn preview và không có dấu hiệu từ chối truy cập |
-| Video trên 10 phút hoặc livestream; không đủ chỗ trống | Dừng, báo đúng lý do |
+| Video trên 15 phút hoặc livestream; không đủ chỗ trống | Dừng, báo đúng lý do |
 
 Không thêm cookie, tài khoản, proxy, Chromium hoặc dịch vụ thứ ba để vượt kiểm tra truy cập. 
 YouTube oEmbed là metadata/preview, không phải API tải MP4. Instagram oEmbed chỉ phục vụ nhúng nội dung 
@@ -129,10 +129,48 @@ Chỉ chạy lệnh xóa nếu lệnh đầu trả 0 và container đã deploy b
 
 ## Chính sách video hiện tại
 
-Production chỉ giới hạn nội dung ở 600 giây (video dài hơn 10 phút bị từ chối)
+Production chỉ giới hạn nội dung ở 900 giây (video dài hơn 15 phút bị từ chối)
 và không tải livestream/upcoming. MAX_DOWNLOAD_MB=0 và FFMPEG_TIMEOUT=0 bỏ cap
 128 MiB và timeout tổng 180 giây; không còn cutoff thời gian tải 180 giây.
 Không tăng RAM/CPU, không lưu video vào database. Socket timeout, giới hạn upload
 Telegram và dự trữ ổ đĩa vẫn có hiệu lực. File quá lớn để gửi sẽ được nén;
 không bảo đảm mọi video đều nén thành công. Ngay cả một video ngắn cũng có thể
 rất nặng hoặc chiếm worker lâu. Guard dung lượng không phải quota cứng.
+
+## Log xử lý video (15 phút)
+
+Mỗi link có `job` ngẫu nhiên để đối chiếu giữa hàng đợi, extractor, FFmpeg và Telegram;
+không dùng chat ID, URL nguyên bản, caption hoặc token làm ID log. Log của pipeline
+không in lỗi thô từ yt-dlp/Telegram hoặc stderr FFmpeg có thể chứa URL có chữ ký.
+Các thư viện ngoài pipeline có logger riêng.
+
+```text
+event=bot.ready ... max_duration_s=900 max_jobs=1 cache_ttl_s=0
+event=job.start job=abc123 platform=tiktok wait_s=0.00
+event=extract.start job=abc123 platform=tiktok max_duration_s=900
+event=extract.failed job=abc123 platform=tiktok reason=tiktok_10231 upstream_status=10231 http_status=None elapsed_s=2.10
+event=job.failed job=abc123 platform=tiktok reason=tiktok_10231 upstream_status=10231 http_status=None elapsed_s=2.11
+```
+
+Mã 10231 được phân biệt với HTTP 403/429 và các lỗi không xác định;
+có thể liên quan đến hạn chế theo khu vực, không khẳng định chắc chắn.
+Không đổi IP, không retry qua nguồn thay thế cho mã này. Luồng thành công có
+`download.complete`, `process.start`, `process.remux` hoặc `process.transcode`,
+`video.ready`, `upload.start`, `upload.complete has_video=True`.
+`job.handled` chỉ có nghĩa đường xử lý kết thúc (có thể là preview), không phải đã tải video.
+Xem log theo job và trạng thái:
+
+```bash
+sudo docker logs --since 15m tele-view-app-telegrambot-l0ohku-bot-1 2>&1 | grep 'event='
+```
+
+Probe hiện hỗ trợ cả TikTok và YouTube Shorts, không upload và tự dọn file tạm
+sau khi kết thúc thông thường. Chạy khi bot idle, chỉ với video được phép tải:
+
+```bash
+sudo docker exec tele-view-app-telegrambot-l0ohku-bot-1 \
+  /app/.venv/bin/python -m tele_view.video_probe 'LINK_VIDEO_CONG_KHAI'
+```
+
+Kết quả JSON có `max_duration_s`, `reason`, `upstream_status`, `http_status` khi lỗi.
+Log vẫn xoay vòng 10m × 3; không thêm database hay lưu file video lâu dài.
