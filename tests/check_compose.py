@@ -35,7 +35,10 @@ def main():
     assert gateway["environment"]["FIREWALL"] == "on"
     assert gateway["environment"]["HTTPPROXY_LOG"] == "off"
     assert gateway["volumes"][0]["read_only"]
-    assert gateway["volumes"][0]["bind"]["create_host_path"] is False
+    # Compose JSON can omit a false boolean in the normalized representation.
+    assert gateway["volumes"][0].get("bind", {}).get("create_host_path", False) is False
+    from pathlib import Path
+    assert "create_host_path: false" in Path("compose.vpn-gate.yml").read_text()
     print("Compose topology and resource parity OK")
 
 
