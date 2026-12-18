@@ -4,6 +4,7 @@ import shutil
 import subprocess
 import math
 from dataclasses import dataclass
+from fractions import Fraction
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -17,15 +18,15 @@ from .media_errors import VideoError, explain_error as _explain
 log = logging.getLogger(__name__)
 
 # Prefer a single H.264/AAC MP4 (no merge or re-encoding), then separate
-# compatible streams, then other video+audio formats. Bound both dimensions
-# so landscape and portrait Shorts can reach 720p without selecting 4K.
+# compatible streams, then the original selector as a fallback. A missing
+# dimension or a higher-resolution-only source must not prevent downloading.
 # This selects formats already offered by the extractor; it does not change
 # player clients, authentication, permissions, or access restrictions.
 SHORTS_FORMAT = (
     "b[ext=mp4][vcodec^=avc1][acodec^=mp4a][width<=1280][height<=1280]/"
     "bv[ext=mp4][vcodec^=avc1][width<=1280][height<=1280]+ba[ext=m4a]/"
     "b[width<=1280][height<=1280]/"
-    "bv[width<=1280][height<=1280]+ba"
+    "bv[width<=1280][height<=1280]+ba/bv*+ba/b"
 )
 
 
@@ -53,6 +54,16 @@ class _YdlLogger:
         # YouTube's real failure reasons (bot checks, blocked clients) only show up as warnings
         # before the generic "Failed to extract any player response"
         error = _explain(msg)
+        lowered = msg.lower()
+        # A skipped format/PO-token client warning is not itself a content access
+        # restriction. Only ignore precise technical warnings, never explicit gates.
+        if error.code in ("unavailable", "login_required") and any(
+            text in lowered for text in ("formats have been skipped as they are missing a url",
+                                         "po token provider is not available",
+                                         "po token is not available")
+        ) and not any(text in lowered for text in ("sign in", "log in", "login required", "authentication required", "private video")):
+            log.warning(msg)
+            return
         # A player may fail with a generic extractor error after reporting a challenge.
         # Keep explicit restrictions (if present) ahead of a generic login/bot challenge.
         if error.blocked and error.code != "unsupported":
@@ -114,6 +125,42 @@ def _probe(path: Path) -> dict:
     return json.loads(out)
 
 
+def _positive_seconds(value) -> float | None:
+    try:
+        seconds = float(value)
+        return seconds if math.isfinite(seconds) and seconds > 0 else None
+    except (ValueError, TypeError, OverflowError):
+        return None
+
+
+def _media_duration(info: dict) -> float | None:
+    """Use container duration and actual stream timing; some valid files have N/A."""
+    durations = []
+    if value := _positive_seconds(info.get("format", {}).get("duration")):
+        durations.append(value)
+    for stream in info.get("streams", []):
+        if stream.get("codec_type") not in ("video", "audio"):
+            continue
+        value = _positive_seconds(stream.get("duration"))
+        if value is None:
+            try:
+                value = _positive_seconds(Fraction(str(stream["duration_ts"])) * Fraction(stream["time_base"]))
+            except (KeyError, TypeError, ValueError, ZeroDivisionError, OverflowError):
+                pass
+        if value is not None:
+            durations.append(value)
+    return max(durations, default=None)
+
+
+def _checked_duration(info: dict, cfg: Config) -> float:
+    duration = _media_duration(info)
+    if duration is None:
+        raise VideoError("Không xác định được thời lượng video.", code="unknown_duration")
+    if duration > cfg.max_video_seconds:
+        raise VideoError(f"Video dài hơn {cfg.max_video_seconds / 60:g} phút.", limit=True, code="duration_limit")
+    return duration
+
+
 def _ffmpeg(args: list[str], cfg: Config) -> None:
     try:
         proc = subprocess.run(["ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "error",
@@ -127,19 +174,15 @@ def _ffmpeg(args: list[str], cfg: Config) -> None:
 
 
 def _make_telegram_friendly(src: Path, cfg: Config) -> Path:
-    """Ensure H.264/AAC MP4 with faststart for Telegram playback and respect the upload limit."""
+    """Prefer lossless H.264/HEVC MP4 remux; transcode only where necessary."""
     max_bytes = cfg.max_upload_bytes
     info = _probe(src)
     vstream = next((s for s in info["streams"] if s.get("codec_type") == "video"), None)
     if vstream is None:
         # e.g. TikTok photo slideshows, which yt-dlp returns as audio only
         raise VideoError("Bài này không có video (có thể là bài ảnh).", no_video=True)
-    duration = float(info["format"].get("duration") or 0)
+    duration = _checked_duration(info, cfg)
     size = src.stat().st_size
-    if not math.isfinite(duration) or duration <= 0:
-        raise VideoError("Không xác định được thời lượng video.", code="unknown_duration")
-    if duration > cfg.max_video_seconds:
-        raise VideoError(f"Video dài hơn {cfg.max_video_seconds / 60:g} phút.", limit=True, code="duration_limit")
     if cfg.max_download_mb and size > cfg.max_download_mb * 1024 * 1024:
         raise _explain("TeleView_limit: download_size")
     # The source can be larger than Telegram's upload limit; reserve the space
@@ -148,14 +191,22 @@ def _make_telegram_friendly(src: Path, cfg: Config) -> Path:
         raise _explain("TeleView_limit: disk_space")
     dst = src.with_name(src.stem + ".tg.mp4")
 
-    audio = [s for s in info["streams"] if s.get("codec_type") == "audio"]
-    if (vstream.get("codec_name") == "h264" and size <= max_bytes
-            and all(s.get("codec_name") == "aac" for s in audio)):
-        _ffmpeg(["-i", str(src), "-map", "0:v:0", "-map", "0:a:0?", "-c", "copy", "-movflags", "+faststart", str(dst)], cfg)
-        if dst.stat().st_size <= max_bytes:
-            return dst
-        # Remux overhead can push a nearly full-size video over Telegram's limit.
-        # Re-encode instead of rejecting a playable source.
+    audio = next((s for s in info["streams"] if s.get("codec_type") == "audio"), None)
+    if vstream.get("codec_name") in ("h264", "hevc") and size <= max_bytes:
+        # Preserve the original fast path, even with non-AAC input audio.
+        audio_args = ["-c:a", "copy"] if audio is None or audio.get("codec_name") == "aac" else ["-c:a", "aac", "-b:a", "96k"]
+        tag_args = ["-tag:v", "hvc1"] if vstream.get("codec_name") == "hevc" else []
+        try:
+            _ffmpeg(["-i", str(src), "-map", "0:v:0", "-map", "0:a:0?",
+                     "-c:v", "copy", *audio_args, *tag_args, "-movflags", "+faststart", str(dst)], cfg)
+        except VideoError as error:
+            if error.limit:
+                raise
+            log.info("remux failed; trying compatible H.264 transcode")
+        else:
+            if dst.is_file() and 0 < dst.stat().st_size <= max_bytes:
+                return dst
+        # A failed remux or overhead can require a full re-encode.
         dst.unlink(missing_ok=True)
     audio_kbps = 96
     video_kbps = int(max_bytes * 8 * 0.9 / duration / 1000) - audio_kbps
@@ -177,6 +228,31 @@ def _make_telegram_friendly(src: Path, cfg: Config) -> Path:
     if dst.stat().st_size > max_bytes:
         raise VideoError("Video quá nặng, nén rồi vẫn vượt giới hạn upload của Telegram.", limit=True)
     return dst
+
+
+def _downloaded_source(info: dict, workdir: Path) -> Path:
+    """Recover a completed file if yt-dlp changes its result metadata."""
+    root = workdir.resolve()
+    extensions = {".mp4", ".mkv", ".webm", ".mov", ".avi", ".m4v", ".ts", ".flv", ".mpeg", ".mpg", ".3gp", ".m4a", ".mp3", ".opus", ".ogg", ".aac"}
+    def candidate(value, *, inferred=False):
+        if not isinstance(value, (str, Path)):
+            return None
+        path = Path(value).resolve()
+        if (path.parent == root and path.is_file() and path.stat().st_size > 0
+                and path.suffix.lower() != ".part" and (not inferred or path.suffix.lower() in extensions)):
+            return path
+        return None
+
+    # Final postprocessed filepath is preferred over the pre-merge name.
+    for item in [info, *(info.get("requested_downloads") or [])]:
+        if isinstance(item, dict):
+            if path := candidate(item.get("filepath")):
+                return path
+    # Unique completed video/audio only. Never choose thumbnails/parts or guess among multiple files.
+    files = [p for p in (candidate(path, inferred=True) for path in root.iterdir()) if p is not None]
+    if len(files) == 1:
+        return files[0]
+    raise VideoError("Không lấy được file video.", code="missing_download")
 
 
 def download(url: str, cfg: Config, workdir: Path) -> Video:
@@ -215,7 +291,7 @@ def download(url: str, cfg: Config, workdir: Path) -> Video:
         error = _explain(rejected or str(e))
         challenge = opts["logger"].challenge
         if challenge is not None and (
-            error.code in ("unknown", "extractor", "no_video", "format_unavailable")
+            error.code in ("unknown", "extractor", "no_video", "no_formats", "parse_failure", "format_unavailable", "unsupported")
             or (error.code in ("bot_check", "login_required")
                 and challenge.code not in ("bot_check", "login_required"))
         ):
@@ -231,27 +307,18 @@ def download(url: str, cfg: Config, workdir: Path) -> Video:
         info = next((entry for entry in info["entries"] if isinstance(entry, dict)), {})
     if reason := reject_info(info, cfg):
         raise _explain(reason)
-    downloads = info.get("requested_downloads") or []
-    if not downloads:
-        raise VideoError("Trình tải không trả về file video.", code="missing_download")
-    sources = [Path(d["filepath"]) for d in downloads if isinstance(d, dict) and d.get("filepath")]
-    if not sources or not sources[0].is_file():
-        raise VideoError("Không lấy được file video.", code="missing_download")
+    source = _downloaded_source(info, workdir)
     if cfg.max_download_mb and sum(p.stat().st_size for p in workdir.rglob("*") if p.is_file()) > cfg.max_download_mb * 1024 * 1024:
         raise _explain("TeleView_limit: download_size")
     try:
-        path = _make_telegram_friendly(sources[0], cfg)
+        path = _make_telegram_friendly(source, cfg)
         probe = _probe(path)
     except (subprocess.SubprocessError, OSError, ValueError) as e:
         raise VideoError("Không xử lý được file video này.") from e
-    actual_duration = float(probe["format"].get("duration") or 0)
-    if not math.isfinite(actual_duration) or actual_duration <= 0:
-        raise VideoError("Không xác định được thời lượng video đầu ra.", code="unknown_duration")
-    if actual_duration > cfg.max_video_seconds:
-        raise VideoError(f"Video dài hơn {cfg.max_video_seconds / 60:g} phút.", limit=True, code="duration_limit")
+    actual_duration = _checked_duration(probe, cfg)
     vstream = next((s for s in probe["streams"] if s.get("codec_type") == "video"), None)
-    if vstream is None or vstream.get("codec_name") != "h264":
-        raise VideoError("File đầu ra không có video H.264 hợp lệ.", code="output_invalid")
+    if vstream is None or vstream.get("codec_name") not in ("h264", "hevc"):
+        raise VideoError("File đầu ra không có video hợp lệ.", code="output_invalid")
     log.info("video ready: platform=%s width=%s height=%s bytes=%d codec=%s",
              classify(url), vstream.get("width"), vstream.get("height"), path.stat().st_size,
              vstream.get("codec_name"))
