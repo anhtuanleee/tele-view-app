@@ -2,6 +2,8 @@
 
 [English](README.md) | **Tiếng Việt**
 
+[Sơ đồ kiến trúc và luồng tự phục hồi VPN](docs/ARCHITECTURE.md)
+
 Bot Telegram giúp xem bài mạng xã hội ngay trong chat:
 
 | Link | Bot làm gì |
