@@ -18,16 +18,17 @@ Telegram API <---- VPS direct ---- bot
                          Gluetun + OpenVPN -> VPN
 ```
 
-- Tạo **hai Compose app**, không thêm public port/domain cho gateway.
+- Tạo **hai Compose app** (bot và VPN Gateway); VPN Gateway có hai service
+  `vpngate` và `vpn-manager`. Không thêm public port/domain cho gateway.
 - Bot giữ 1 job, 1.25 CPU, 1 GiB RAM; bgutil giữ 0.5 CPU, 512 MiB.
-- Gateway giới hạn 0.5 CPU, 256 MiB RAM (có thể tranh CPU khi tải).
+- Gateway giới hạn 0.5 CPU, 256 MiB RAM; manager giới hạn 0.2 CPU, 128 MiB RAM.
 - Vẫn tối đa 15 phút, không livestream, giới hạn file gửi Telegram 49 MiB,
   không cache video vào DB. File tạm được dọn theo job.
 - Chỉ video TikTok đi qua proxy; album CDN, preview, dịch, API Telegram và
   các nền tảng khác giữ route hiện tại. Không gửi cookie đã cấu hình qua proxy.
 - Nếu proxied video bị từ chối hoặc VPN hỏng, bot không chuyển route tự động.
-  Gluetun thử khôi phục kết nối cùng cấu hình; không tự thay server mặc định.
-  Có thể cài [VPN Manager](VPN-MANAGER.md) tùy chọn để phục hồi khi tunnel mất kết nối.
+  Gluetun thử khôi phục kết nối cùng cấu hình; [VPN Manager](VPN-MANAGER.md)
+  trong cùng Compose app tự phục hồi khi tunnel mất kết nối. Không xoay VPN vì lỗi nội dung.
 
 ## 2. Chuẩn bị VPS
 
@@ -53,7 +54,9 @@ gắn bot và gateway vào; không gắn Traefik, database hoặc container khô
 Nếu network đã tồn tại nhưng sai driver, subnet bị trùng hoặc có container lạ,
 dừng lại và kiểm tra, không xóa network đang được dùng.
 
-File `/etc/teleview/vpngate/custom.ovpn` là cấu hình OpenVPN đã chạy thành công.
+File `/etc/teleview/vpngate/custom.ovpn` là cấu hình OpenVPN seed của admin.
+Compose managed copy file này một lần vào volume, không sửa file host;
+đọc thêm [VPN-MANAGER.md](VPN-MANAGER.md) cho cập nhật gateway đang chạy.
 Nếu chưa có, lấy cấu hình hợp lệ từ nhà cung cấp được tin cậy, xem xét nội dung
 trước khi dùng, giữ kiểm tra chứng chỉ TLS; không thêm script hoặc tắt xác minh.
 Không đưa file này lên GitHub.
@@ -80,7 +83,8 @@ Environment có thể để trống khi dùng VPN Gate với thông tin mặc đ
 `OPENVPN_PASSWORD`. Có thể pin `GLUETUN_IMAGE` bằng tag cụ thể hoặc digest
 đã test; mặc định dùng `qmcgaw/gluetun:v3` như test thủ công (tag có thể thay đổi).
 
-Deploy; xem log gateway, kiểm tra trạng thái healthy trước khi đổi bot.
+Deploy; xem log cả `vpn-manager` và `vpngate`, kiểm tra gateway healthy trước khi đổi bot.
+Nếu chỉ nâng cấp gateway đã chạy, giữ nguyên app/path, không redeploy bot.
 Không bỏ qua lỗi bind mount, TUN, xác minh TLS hoặc authentication.
 
 ```bash
@@ -155,7 +159,7 @@ extractor URL, cookie hoặc proxy credential.
 | `route=direct` ngoài dự kiến | Kiểm tra Environment, chat ID, Compose path và redeploy |
 | `proxy_unavailable` / network | Gateway chưa sẵn sàng hoặc mạng chậm; không fallback tự động |
 | `tiktok_10231`, private, age, 403, 429 | Nền tảng chưa cung cấp nội dung; dừng request, mở link gốc |
-| VPN offline lâu | Tắt proxy hoặc thay cấu hình đã được kiểm tra; không tự xoay endpoint liên tục |
+| VPN offline lâu | Xem log manager; chờ cooldown; kiểm tra TLS/candidate, không xoay endpoint liên tục |
 
 Rollback nhanh: đặt `TIKTOK_PROXY_ENABLED=false`, redeploy bot. Rollback hoàn toàn:
 đổi compose path về `./compose.dokploy.yml`, redeploy **cùng app**, rồi Stop

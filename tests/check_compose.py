@@ -34,11 +34,34 @@ def main():
     assert not gateway.get("ports") and not gateway.get("privileged")
     assert gateway["environment"]["FIREWALL"] == "on"
     assert gateway["environment"]["HTTPPROXY_LOG"] == "off"
-    assert gateway["volumes"][0]["read_only"]
-    # Compose JSON can omit a false boolean in the normalized representation.
-    assert gateway["volumes"][0].get("bind", {}).get("create_host_path", False) is False
-    from pathlib import Path
-    assert "create_host_path: false" in Path("compose.vpn-gate.yml").read_text()
+    assert set(gate["services"]) == {"vpngate", "vpn-manager"}
+    assert gateway["restart"] == "unless-stopped"
+    assert gateway["environment"]["HEALTH_RESTART_VPN"] == "on"
+    assert gateway["environment"]["HEALTH_SERVER_ADDRESS"] == "127.0.0.1:9999"
+    gw_mounts = {v["target"]: v for v in gateway["volumes"]}
+    assert gw_mounts["/managed-config"]["source"] == "vpn-config"
+    assert gw_mounts["/managed-config"]["read_only"]
+    assert gw_mounts["/managed-health"]["source"] == "vpn-health"
+    manager = gate["services"]["vpn-manager"]
+    assert set(manager["networks"]) == {"manager-egress"}
+    assert not manager.get("ports") and not manager.get("privileged")
+    assert not manager.get("cap_add") and not manager.get("devices")
+    assert manager["cap_drop"] == ["ALL"]
+    assert manager["read_only"]
+    assert manager["restart"] == "unless-stopped"
+    mounts = {v["target"]: v for v in manager["volumes"]}
+    assert set(mounts) == {"/seed/custom.ovpn", "/managed-config", "/managed-health", "/manager-state"}
+    assert mounts["/seed/custom.ovpn"]["source"] == "/etc/teleview/vpngate/custom.ovpn"
+    assert mounts["/seed/custom.ovpn"]["read_only"]
+    assert mounts["/seed/custom.ovpn"].get("bind", {}).get("create_host_path", False) is False
+    assert mounts["/managed-health"]["read_only"]
+    assert mounts["/managed-config"]["source"] == "vpn-config"
+    assert mounts["/manager-state"]["source"] == "vpn-state"
+    assert all("docker.sock" not in str(v) for v in manager["volumes"] + gateway["volumes"])
+    assert set(gate["volumes"]) == {"vpn-config", "vpn-health", "vpn-state"}
+    manual = load("compose.vpn-gate.manual.yml")
+    assert set(manual["services"]) == {"vpngate"}
+    assert manual["services"]["vpngate"]["volumes"][0]["read_only"]
     print("Compose topology and resource parity OK")
 
 

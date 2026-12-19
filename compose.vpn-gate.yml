@@ -1,7 +1,14 @@
-# Separate Dokploy Compose app. No public port or domain is required.
+# One Dokploy Compose app: isolated VPN gateway + recovery manager.
 services:
   vpngate:
-    image: "${GLUETUN_IMAGE:-qmcgaw/gluetun:v3}"
+    build:
+      context: ./ops/vpn-manager
+      dockerfile: Dockerfile.gateway
+      args:
+        GLUETUN_IMAGE: "${GLUETUN_IMAGE:-qmcgaw/gluetun:v3}"
+    depends_on:
+      - vpn-manager
+    stop_grace_period: 20s
     restart: unless-stopped
     init: true
     cap_add:
@@ -20,13 +27,15 @@ services:
       FIREWALL: "on"
       FIREWALL_INPUT_PORTS: "8888"
       HEALTH_RESTART_VPN: "on"
+      HEALTH_SERVER_ADDRESS: "127.0.0.1:9999"
     volumes:
-      - type: bind
-        source: /etc/teleview/vpngate/custom.ovpn
-        target: /gluetun/custom.ovpn
+      - type: volume
+        source: vpn-config
+        target: /managed-config
         read_only: true
-        bind:
-          create_host_path: false
+      - type: volume
+        source: vpn-health
+        target: /managed-health
     networks:
       proxy:
         aliases:
@@ -40,7 +49,55 @@ services:
       options:
         max-size: "5m"
         max-file: "3"
+  vpn-manager:
+    build:
+      context: ./ops/vpn-manager
+      dockerfile: Dockerfile.manager
+    init: true
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      VPN_MANAGER_ENABLED: "${VPN_MANAGER_ENABLED:-true}"
+      VPN_MANAGER_COUNTRY: "${VPN_MANAGER_COUNTRY:-VN}"
+    volumes:
+      - type: bind
+        source: /etc/teleview/vpngate/custom.ovpn
+        target: /seed/custom.ovpn
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: volume
+        source: vpn-config
+        target: /managed-config
+      - type: volume
+        source: vpn-health
+        target: /managed-health
+        read_only: true
+      - type: volume
+        source: vpn-state
+        target: /manager-state
+    networks:
+      - manager-egress
+    cpus: 0.2
+    mem_limit: 128m
+    mem_reservation: 32m
+    pids_limit: 64
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"
+volumes:
+  vpn-config:
+  vpn-health:
+  vpn-state:
 networks:
+  manager-egress:
+    driver: bridge
   proxy:
     external: true
     name: teleview-proxy

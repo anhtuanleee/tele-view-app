@@ -29,11 +29,19 @@ jobs:
           docker compose -f compose.dokploy.yml config --quiet
           docker compose -f compose.dokploy.vpn.yml config --quiet
           docker compose -f compose.vpn-gate.yml config --quiet
+          docker compose -f compose.vpn-gate.manual.yml config --quiet
           python3 tests/check_compose.py
       - name: VPN manager offline tests
         run: |
           python3 -m unittest discover -s ops/vpn-manager -p 'test_*.py' -v
           bash -n ops/vpn-manager/install.sh
+          sh -n ops/vpn-manager/gateway-supervisor.sh
+      - name: Build managed gateway images (ARM64)
+        run: |
+          docker build -f ops/vpn-manager/Dockerfile.manager -t teleview-manager-ci ops/vpn-manager
+          docker build -f ops/vpn-manager/Dockerfile.gateway -t teleview-gateway-ci ops/vpn-manager
+          docker run --rm --network none --entrypoint python teleview-manager-ci -c 'import container_manager'
+          docker run --rm --network none --entrypoint /bin/sh teleview-gateway-ci -ec 'test -x /gluetun-entrypoint; command -v timeout; command -v sha256sum; sh -n /usr/local/bin/gateway-supervisor' 
       - name: Build production image (ARM64)
         run: docker build --progress=plain -f Dockerfile.dokploy -t teleview-ci .
       - name: Unit and integration tests (no network, no token)

@@ -1,0 +1,189 @@
+"""Recovery sidecar. No Docker API or control socket; only named-volume files."""
+import fcntl
+import logging
+import os
+import re
+import time
+from pathlib import Path
+
+from manager import (atomic, candidates, digest, fetch_catalog, secure_path,
+                     COOLDOWN, THRESHOLD, RETRY_ENDPOINT)
+
+CONFIG = Path("/managed-config/custom.ovpn")
+STATE = Path("/manager-state")
+HEALTH = Path("/managed-health/status")
+SEED = Path("/seed/custom.ovpn")
+INTERVAL = 60
+MAX_HEALTH_AGE = 30
+PENDING_GRACE = 180
+MAX_CONFIG = 128 * 1024
+log = logging.getLogger("vpn-manager")
+
+
+def read_config(path):
+    secure_path(path)
+    with path.open("rb") as stream:
+        raw = stream.read(MAX_CONFIG + 1)
+    if not 0 < len(raw) <= MAX_CONFIG:
+        raise ValueError("invalid config size")
+    return raw
+
+
+def bootstrap():
+    """Seed an empty named volume from the existing administrator-provided file."""
+    for path in (CONFIG.parent, STATE):
+        secure_path(path, directory=True)
+        path.chmod(0o700)
+    if CONFIG.exists():
+        read_config(CONFIG)
+        return
+    raw = read_config(SEED)
+    if not (STATE / "original.ovpn").exists():
+        atomic(STATE / "original.ovpn", raw)
+    atomic(CONFIG, raw)
+    log.info("event=seed_initialized")
+
+
+def health(now, wanted):
+    """Fresh heartbeat for the exact immutable snapshot, not a stale container."""
+    try:
+        secure_path(HEALTH)
+        with HEALTH.open("r", encoding="ascii") as stream:
+            pieces = stream.read(256).split()
+        status, observed, ts = pieces
+        if (status not in {"starting", "stopping", "healthy", "unhealthy"}
+                or not re.fullmatch(r"[0-9a-f]{64}", observed)
+                or not 0 <= now - int(ts) <= MAX_HEALTH_AGE
+                or observed != wanted):
+            return "unknown"
+        return status
+    except (OSError, ValueError, UnicodeError):
+        return "unknown"
+
+
+def defaults():
+    return {"failures": 0, "last_attempt": 0, "recent": {}, "pending": "",
+            "pending_since": 0, "pending_kind": "", "pending_country": "",
+            "good": "", "good_country": ""}
+
+
+def load():
+    import json
+    state = defaults()
+    path = STATE / "state.json"
+    if path.exists():
+        secure_path(path)
+        state.update(json.loads(path.read_text()))
+    return state
+
+
+def save(state):
+    import json
+    atomic(STATE / "state.json", json.dumps(state).encode())
+
+
+def mark_good(state, raw, country):
+    atomic(STATE / "last-good.ovpn", raw)
+    state.update(good=digest(raw), good_country=country, pending="",
+                 pending_kind="", failures=0)
+    save(state)
+
+
+def tick(country, state, now):
+    raw = read_config(CONFIG)
+    wanted = digest(raw)
+    status = health(now, wanted)
+    if state["pending"] and state["pending"] != wanted:
+        # Interrupted write or explicit administrator change, not a verified relay.
+        state.update(pending="", pending_kind="", failures=0)
+        save(state)
+    if status == "healthy":
+        if state["pending"] == wanted:
+            mark_good(state, raw, state["pending_country"])
+            log.info("event=recovered")
+        elif state["failures"]:
+            state["failures"] = 0
+            save(state)
+        return
+    if status != "unhealthy":
+        if state["failures"]:
+            state["failures"] = 0
+            save(state)
+        log.info("event=defer health=%s", status)
+        return
+    state["failures"] += 1
+    save(state)
+    if state["failures"] < THRESHOLD:
+        log.info("event=wait failures=%s", state["failures"])
+        return
+    # Rollback only to a manager-generated, healthy, same-country snapshot.
+    if (state["pending"] == wanted and state["pending_kind"] == "candidate"
+            and now - state["pending_since"] >= PENDING_GRACE
+            and state["good_country"] == country and state["good"] != wanted):
+        good = STATE / "last-good.ovpn"
+        if good.exists():
+            previous = read_config(good)
+            if digest(previous) == state["good"] and health(time.time(), wanted) == "unhealthy":
+                if read_config(CONFIG) != raw:
+                    return
+                state.update(pending=state["good"], pending_kind="rollback",
+                             pending_since=now, pending_country=country, failures=0)
+                save(state)
+                atomic(CONFIG, previous)
+                log.warning("event=rollback_to_previous_verified_config")
+                return
+    if now - state["last_attempt"] < COOLDOWN:
+        log.info("event=wait cooldown")
+        return
+    state["last_attempt"] = now
+    state["recent"] = {ip: ts for ip, ts in state["recent"].items()
+                       if now - ts < RETRY_ENDPOINT}
+    save(state)
+    excluded = set(state["recent"])
+    match = re.search(rb"(?m)^\s*remote\s+([0-9.]+)\s", raw)
+    if match:
+        excluded.add(match[1].decode())
+    options = candidates(fetch_catalog(), country, excluded)
+    if not options:
+        log.warning("event=no_eligible_relay country=%s", country)
+        return
+    endpoint, config = options[0]
+    if health(time.time(), wanted) != "unhealthy" or read_config(CONFIG) != raw:
+        log.info("event=defer configuration_or_health_changed")
+        return
+    state["recent"][endpoint.split(":")[0]] = now
+    state.update(pending=digest(config), pending_since=now,
+                 pending_kind="candidate", pending_country=country, failures=0)
+    save(state)
+    atomic(CONFIG, config)
+    log.info("event=relay_attempt endpoint=%s country=%s", endpoint, country)
+
+
+def main():
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    os.umask(0o077)
+    country = os.getenv("VPN_MANAGER_COUNTRY", "VN")
+    enabled = os.getenv("VPN_MANAGER_ENABLED", "true").lower()
+    if not re.fullmatch(r"[A-Z]{2}", country) or enabled not in {"true", "false"}:
+        log.error("event=invalid_environment")
+        return 2
+    try:
+        secure_path(STATE, directory=True)
+        with (STATE / "lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            bootstrap()
+            log.info("event=manager_ready enabled=%s country=%s", enabled, country)
+            while True:
+                if enabled == "true":
+                    try:
+                        tick(country, load(), time.time())
+                    except Exception as exc:
+                        log.warning("event=manager_deferred error_type=%s", type(exc).__name__)
+                time.sleep(INTERVAL)
+    except Exception as exc:
+        log.error("event=manager_start_failed error_type=%s", type(exc).__name__)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
