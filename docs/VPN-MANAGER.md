@@ -82,6 +82,17 @@ relay đáp ứng kiểm tra TLS, manager giữ fail-closed và thử lại sau 
 Seed ban đầu được giữ nguyên theo cấu hình admin đã sử dụng; review TLS của
 seed riêng. Không hạ yêu cầu TLS khi tải cấu hình mới.
 
+## Nâng cấp từ bản tạo proto tcp4-client/udp4
+
+Gluetun có thể từ chối `network protocol not supported: tcp4-client` khi parse
+file custom trước khi OpenVPN chạy. Bản sửa chỉ xuất `proto tcp` hoặc
+`proto udp` (endpoint vẫn là IPv4). Nếu volume đang giữ candidate do manager
+cũ tạo và hash trùng state pending, manager mới tự sửa đúng dòng proto,
+cập nhật hash và giữ TLS, endpoint, backup, cooldown. Không xóa volume, không
+sửa seed host; chỉ Deploy lại app VPN Gateway. Log dự kiến
+`event=protocol_migrated proto=tcp` hoặc `proto=udp`. Nếu relay vẫn offline,
+manager tiếp tục chính sách failover thông thường; không bỏ xác minh TLS.
+
 ## Quan sát và bảo trì trong Dokploy
 
 | Log manager | Ý nghĩa |

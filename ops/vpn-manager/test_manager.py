@@ -34,10 +34,25 @@ def catalog(country="VN", raw=RAW, ip=IP):
 class ParserTests(unittest.TestCase):
     def test_generated_strict_config(self):
         endpoint, config = m.sanitize(RAW, IP)
-        self.assertEqual(endpoint, "8.8.8.8:1194/udp4")
+        self.assertEqual(endpoint, "8.8.8.8:1194/udp")
         self.assertIn(b"remote-cert-tls server", config)
         self.assertIn(b"tls-version-min 1.2", config)
         self.assertIn(b"data-ciphers-fallback AES-128-CBC", config)
+
+    def test_gluetun_protocol_aliases(self):
+        for source, expected in m.PROTOS.items():
+            with self.subTest(source=source):
+                raw = RAW.replace(b"proto udp", ("proto " + source).encode())
+                endpoint, config = m.sanitize(raw, IP)
+                self.assertIn(expected, {"udp", "tcp"})
+                self.assertIn(("proto " + expected + "\n").encode(), config)
+                self.assertTrue(endpoint.endswith("/" + expected))
+                self.assertNotIn(b"proto tcp4-client", config)
+                self.assertNotIn(b"proto udp4", config)
+        raw = RAW.replace(b"proto udp\n", b"").replace(b"remote 8.8.8.8 1194",
+                                                              b"remote 8.8.8.8 1194 tcp4-client")
+        _, config = m.sanitize(raw, IP)
+        self.assertIn(b"proto tcp\n", config)
 
     def test_no_untrusted_directives(self):
         for extra in (b"up /bin/sh", b"plugin foo", b"script-security 3", b"remote 1.1.1.1 443",
