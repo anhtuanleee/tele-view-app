@@ -1,5 +1,7 @@
 """Recovery sidecar. No Docker API or control socket; only named-volume files."""
 import fcntl
+import http.client
+import itertools
 import logging
 import os
 import re
@@ -9,6 +11,7 @@ from pathlib import Path
 
 from manager import (atomic, candidates, digest, fetch_catalog, secure_path, sanitize,
                      THRESHOLD, public_ip)
+from web_catalog import web_candidates, MAX_DOWNLOADS
 
 CONFIG = Path("/managed-config/custom.ovpn")
 STATE = Path("/manager-state")
@@ -72,7 +75,7 @@ def defaults():
     return {"failures": 0, "last_attempt": 0, "recent": {}, "pending": "",
             "pending_since": 0, "pending_kind": "", "pending_country": "",
             "good": "", "good_country": "", "migration_from": "",
-            "last_catalog": 0, "probe_failures": {}}
+            "last_catalog": 0, "probe_failures": {}, "web_offset": 0}
 
 
 def load():
@@ -236,15 +239,42 @@ def tick(country, state, now):
     state["probe_failures"] = {ep: ts for ep, ts in state["probe_failures"].items()
                                if now - ts < PROBE_RETRY}
     save(state)
-    excluded = set(state["recent"])
-    match = re.search(rb"(?m)^\s*remote\s+([0-9.]+)\s", raw)
-    if match:
-        excluded.add(match[1].decode())
-    options = candidates(fetch_catalog(), country, excluded)
-    if not options:
-        log.warning("event=no_eligible_relay country=%s", country)
-        return
-    chosen = choose_reachable(options, state, now)
+    # Old state keyed attempts by IP. Preserve the cooldown, but track new
+    # attempts by exact endpoint so a relay's other published port can work.
+    excluded = {k for k in state["recent"] if ":" in k}
+    remote = re.search(rb"(?m)^\s*remote\s+([0-9.]+)\s", raw)
+    if remote:
+        try:
+            active, _ = sanitize(raw, public_ip(remote[1].decode("ascii")))
+            excluded.add(active)
+        except (ValueError, KeyError, UnicodeError):
+            # Administrator seed may not pass the strict generator. Do not
+            # replace it with an ambiguous configuration for the same IP.
+            excluded.add(remote[1].decode("ascii"))
+
+    def endpoint_allowed(ep):
+        return ep not in excluded and ep.split(":")[0] not in excluded
+
+    try:
+        options = [(ep, cfg) for ep, cfg in candidates(fetch_catalog(), country, set())
+                   if endpoint_allowed(ep)]
+        log.info("event=catalog_result source=csv country=%s eligible=%s", country, len(options))
+    except (OSError, ValueError, KeyError, http.client.HTTPException) as exc:
+        options = []
+        log.warning("event=catalog_failed source=csv error_type=%s", type(exc).__name__)
+
+    def fallback():
+        if country == "VN" and os.getenv("VPN_MANAGER_WEB_FALLBACK", "true").lower() == "true":
+            log.info("event=catalog_fallback source=official_web")
+            skip = excluded | {ep for ep, _ in options} | set(state["probe_failures"])
+            offset = state["web_offset"]
+            state["web_offset"] = (offset + MAX_DOWNLOADS) % 1000000
+            save(state)
+            yield from ((ep, cfg) for ep, cfg in web_candidates(country, skip, offset)
+                        if endpoint_allowed(ep) and ep not in skip)
+    # Lazy fallback: no HTML request if the CSV yielded a suitable candidate.
+    # The total TCP preflight budget is shared across both sources.
+    chosen = choose_reachable(itertools.chain(options, fallback()), state, now)
     if chosen is None:
         log.warning("event=no_reachable_relay country=%s", country)
         return
@@ -253,7 +283,7 @@ def tick(country, state, now):
         log.info("event=defer configuration_or_health_changed")
         return
     applied_at = time.time()
-    state["recent"][endpoint.split(":")[0]] = applied_at
+    state["recent"][endpoint] = applied_at
     state.update(pending=digest(config), pending_since=applied_at,
                  pending_kind="candidate", pending_country=country, failures=0,
                  last_attempt=applied_at)
@@ -267,7 +297,9 @@ def main():
     os.umask(0o077)
     country = os.getenv("VPN_MANAGER_COUNTRY", "VN")
     enabled = os.getenv("VPN_MANAGER_ENABLED", "true").lower()
-    if not re.fullmatch(r"[A-Z]{2}", country) or enabled not in {"true", "false"}:
+    web_enabled = os.getenv("VPN_MANAGER_WEB_FALLBACK", "true").lower()
+    if (not re.fullmatch(r"[A-Z]{2}", country) or enabled not in {"true", "false"}
+            or web_enabled not in {"true", "false"}):
         log.error("event=invalid_environment")
         return 2
     try:
@@ -275,7 +307,7 @@ def main():
         with (STATE / "lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             bootstrap()
-            log.info("event=manager_ready enabled=%s country=%s", enabled, country)
+            log.info("event=manager_ready enabled=%s country=%s web_fallback=%s", enabled, country, web_enabled)
             while True:
                 if enabled == "true":
                     try:
