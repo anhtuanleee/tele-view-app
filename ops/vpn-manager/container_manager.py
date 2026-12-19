@@ -3,17 +3,24 @@ import fcntl
 import logging
 import os
 import re
+import socket
 import time
 from pathlib import Path
 
 from manager import (atomic, candidates, digest, fetch_catalog, secure_path, sanitize,
-                     COOLDOWN, THRESHOLD, RETRY_ENDPOINT)
+                     THRESHOLD, public_ip)
 
 CONFIG = Path("/managed-config/custom.ovpn")
 STATE = Path("/manager-state")
 HEALTH = Path("/managed-health/status")
 SEED = Path("/seed/custom.ovpn")
-INTERVAL = 60
+INTERVAL = 30
+COOLDOWN = 180
+CATALOG_INTERVAL = 120
+RETRY_ENDPOINT = 900
+PROBE_RETRY = 300
+PROBE_TIMEOUT = 3
+MAX_TCP_PROBES = 3
 MAX_HEALTH_AGE = 30
 PENDING_GRACE = 180
 MAX_CONFIG = 128 * 1024
@@ -64,7 +71,8 @@ def health(now, wanted):
 def defaults():
     return {"failures": 0, "last_attempt": 0, "recent": {}, "pending": "",
             "pending_since": 0, "pending_kind": "", "pending_country": "",
-            "good": "", "good_country": "", "migration_from": ""}
+            "good": "", "good_country": "", "migration_from": "",
+            "last_catalog": 0, "probe_failures": {}}
 
 
 def load():
@@ -132,6 +140,42 @@ def migrate_pending_protocol(state, raw, now):
     return True
 
 
+def tcp_reachable(endpoint):
+    """Check the public relay's TCP listener only, from the direct egress network.
+
+    No credentials, traffic payload, content request or TLS downgrade. A TCP
+    connection does not establish OpenVPN or verify a certificate.
+    """
+    address, protocol = endpoint.split("/")
+    ip, port = address.split(":")
+    ip = public_ip(ip)
+    if protocol != "tcp" or not 1 <= int(port) <= 65535:
+        raise ValueError("invalid TCP relay")
+    try:
+        with socket.create_connection((ip, int(port)), timeout=PROBE_TIMEOUT):
+            return True
+    except OSError:
+        return False
+
+
+def choose_reachable(options, state, now):
+    probes = 0
+    for endpoint, config in options:
+        if endpoint.endswith("/udp"):
+            # UDP connect() does not prove peer reachability. Gluetun must
+            # establish and authenticate this tunnel normally.
+            return endpoint, config
+        if endpoint in state["probe_failures"] or probes >= MAX_TCP_PROBES:
+            continue
+        probes += 1
+        if tcp_reachable(endpoint):
+            return endpoint, config
+        state["probe_failures"][endpoint] = now
+        save(state)
+        log.warning("event=tcp_relay_unreachable endpoint=%s", endpoint)
+    return None
+
+
 def tick(country, state, now):
     raw = read_config(CONFIG)
     if migrate_pending_protocol(state, raw, now):
@@ -172,7 +216,8 @@ def tick(country, state, now):
                 if read_config(CONFIG) != raw:
                     return
                 state.update(pending=state["good"], pending_kind="rollback",
-                             pending_since=now, pending_country=country, failures=0)
+                             pending_since=now, pending_country=country, failures=0,
+                             last_attempt=now)
                 save(state)
                 atomic(CONFIG, previous)
                 log.warning("event=rollback_to_previous_verified_config")
@@ -180,9 +225,16 @@ def tick(country, state, now):
     if now - state["last_attempt"] < COOLDOWN:
         log.info("event=wait cooldown")
         return
-    state["last_attempt"] = now
+    if now - state["last_catalog"] < CATALOG_INTERVAL:
+        log.info("event=wait catalog_cooldown")
+        return
+    # Record lookup attempts separately from actual config replacements. A
+    # failed/empty catalog does not impose the longer gateway restart cooldown.
+    state["last_catalog"] = now
     state["recent"] = {ip: ts for ip, ts in state["recent"].items()
                        if now - ts < RETRY_ENDPOINT}
+    state["probe_failures"] = {ep: ts for ep, ts in state["probe_failures"].items()
+                               if now - ts < PROBE_RETRY}
     save(state)
     excluded = set(state["recent"])
     match = re.search(rb"(?m)^\s*remote\s+([0-9.]+)\s", raw)
@@ -192,13 +244,19 @@ def tick(country, state, now):
     if not options:
         log.warning("event=no_eligible_relay country=%s", country)
         return
-    endpoint, config = options[0]
+    chosen = choose_reachable(options, state, now)
+    if chosen is None:
+        log.warning("event=no_reachable_relay country=%s", country)
+        return
+    endpoint, config = chosen
     if health(time.time(), wanted) != "unhealthy" or read_config(CONFIG) != raw:
         log.info("event=defer configuration_or_health_changed")
         return
-    state["recent"][endpoint.split(":")[0]] = now
-    state.update(pending=digest(config), pending_since=now,
-                 pending_kind="candidate", pending_country=country, failures=0)
+    applied_at = time.time()
+    state["recent"][endpoint.split(":")[0]] = applied_at
+    state.update(pending=digest(config), pending_since=applied_at,
+                 pending_kind="candidate", pending_country=country, failures=0,
+                 last_attempt=applied_at)
     save(state)
     atomic(CONFIG, config)
     log.info("event=relay_attempt endpoint=%s country=%s", endpoint, country)
