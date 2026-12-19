@@ -60,15 +60,21 @@ Telegram Bot --> teleview-proxy --> vpngate (Gluetun + supervisor)
   45 giây khi khởi động. Khi config thay đổi, supervisor dừng Gluetun và
   thoát container; Docker restart policy `unless-stopped` khởi động lại
   gateway. Không gọi Docker API; healthcheck gốc của image còn nguyên.
-- Manager kiểm tra marker mỗi 60 giây. Chỉ marker mới (<=30 giây) và đúng
+- Manager kiểm tra marker mỗi 30 giây. Chỉ marker mới (<=30 giây) và đúng
   hash snapshot mới được dùng. Ba lần unhealthy liên tiếp mới gọi catalog.
   Marker stale, stopped, starting hoặc sai hash thì không thay config.
 - Chỉ chọn public IPv4 trong country được cấu hình, ưu tiên Score/Uptime,
-  loại IP hiện tại và IP đã thử trong 60 phút. Fetch HTTPS trực tiếp có giới
+  loại IP hiện tại và IP đã thử trong 15 phút. Fetch HTTPS trực tiếp có giới
   hạn. Cấu hình từ catalog được tái tạo theo allowlist; TLS server verification
   và TLS >=1.2 bắt buộc. Không chấp nhận script/plugin/đường dẫn tùy ý.
   CA do relay công bố không đảm bảo relay đáng tin cậy.
-- Cooldown 10 phút giữa lần thử, kể cả khi khởi động lại. Nếu candidate chưa
+- Cooldown 3 phút giữa lần thay config thực tế, kể cả khi khởi động lại.
+  Tra lại catalog tối thiểu cách nhau 2 phút; catalog rỗng/lỗi không làm
+  reset cooldown đổi config. Với relay TCP, thử kết nối trực tiếp tối đa 3
+  endpoint mỗi lượt, timeout 3 giây/lần; bỏ qua TCP unreachable 5 phút,
+  không ghi config hay restart gateway vì probe thất bại. UDP không thể
+  xác nhận bằng TCP probe nên vẫn thử tunnel thông thường. TCP OK không
+  bảo đảm TLS hay VPN healthy; không thay đổi yêu cầu xác minh chứng chỉ. Nếu candidate chưa
   healthy sau grace 180 giây và đủ ba lỗi, có thể rollback về config manager
   đã xác nhận healthy cùng country. Không tự downgrade về seed chưa kiểm tra.
 - Nếu Gluetun process thoát ngay vì config lỗi, supervisor vẫn báo unhealthy
@@ -103,6 +109,9 @@ manager tiếp tục chính sách failover thông thường; không bỏ xác mi
 | relay_attempt | Đã ghi cấu hình mới; gateway sẽ tự restart |
 | recovered | Marker healthy đúng hash config |
 | no_eligible_relay | Không có relay đạt yêu cầu |
+| tcp_relay_unreachable | TCP connect thất bại; không thay cấu hình |
+| no_reachable_relay | Không có candidate qua sàng lọc TCP trong lượt này |
+| wait catalog_cooldown | Chờ tra lại catalog (2 phút) |
 | rollback_to_previous_verified_config | Đã yêu cầu gateway chạy config tốt trước đó |
 | defer | Health chưa sẵn sàng, stale hoặc đang restart |
 | manager_start_failed / manager_deferred | Kiểm tra quyền seed/volume, kết nối/catalog |

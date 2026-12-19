@@ -122,10 +122,72 @@ class ManagerTests(unittest.TestCase):
         self.fetch.assert_not_called()
 
     def test_cooldown(self):
-        self.state.update(failures=2, last_attempt=self.now - 599)
+        self.state.update(failures=2, last_attempt=self.now - (cm.COOLDOWN - 1))
         self.marker("unhealthy")
         cm.tick("VN", self.state, self.now)
         self.fetch.assert_not_called()
+
+    def test_no_candidate_retries_catalog_without_restart_cooldown(self):
+        self.state["failures"] = 2
+        self.fetch.return_value = catalog("JP")
+        self.marker("unhealthy")
+        cm.tick("VN", self.state, self.now)
+        self.assertEqual(self.state["last_catalog"], self.now)
+        self.assertEqual(self.state["last_attempt"], 0)
+        cm.tick("VN", self.state, self.now + 30)
+        self.fetch.assert_called_once()
+        new = self.now + cm.CATALOG_INTERVAL
+        self.marker("unhealthy", new)
+        cm.tick("VN", self.state, new)
+        self.assertEqual(self.fetch.call_count, 2)
+
+    def test_tcp_unreachable_is_not_written_and_next_is_considered(self):
+        original = self.config.read_bytes()
+        _, good = sanitize(RAW.replace(b"proto udp", b"proto tcp"), "8.8.8.8")
+        _, other = sanitize(RAW.replace(b"proto udp", b"proto tcp").replace(
+            b"8.8.8.8", b"9.9.9.9"), "9.9.9.9")
+        self.state["failures"] = 2
+        self.marker("unhealthy")
+        with patch.object(cm, "candidates", return_value=[
+            ("8.8.8.8:1194/tcp", good), ("9.9.9.9:1194/tcp", other)
+        ]), patch.object(cm, "tcp_reachable", side_effect=[False, True]) as probe:
+            cm.tick("VN", self.state, self.now)
+            self.assertEqual(probe.call_count, 2)
+        self.assertIn("8.8.8.8:1194/tcp", self.state["probe_failures"])
+        self.assertEqual(self.config.read_bytes(), other)
+        self.assertNotEqual(self.config.read_bytes(), original)
+        self.assertEqual(self.state["last_attempt"], self.now)
+
+    def test_all_tcp_unreachable_retains_config(self):
+        original = self.config.read_bytes()
+        self.state["failures"] = 2
+        self.marker("unhealthy")
+        with patch.object(cm, "candidates", return_value=[
+            ("8.8.8.8:1194/tcp", b"fake candidate")
+        ]), patch.object(cm, "tcp_reachable", return_value=False):
+            cm.tick("VN", self.state, self.now)
+        self.assertEqual(self.config.read_bytes(), original)
+        self.assertEqual(self.state["last_attempt"], 0)
+        self.assertEqual(self.state["last_catalog"], self.now)
+
+    def test_tcp_probe_bounded_and_udp_not_probed(self):
+        options = [(f"8.8.8.{i}:1194/tcp", b"config") for i in range(1, 6)]
+        with patch.object(cm, "tcp_reachable", return_value=False) as probe:
+            self.assertIsNone(cm.choose_reachable(options, self.state, self.now))
+            self.assertEqual(probe.call_count, cm.MAX_TCP_PROBES)
+        with patch.object(cm, "tcp_reachable") as probe:
+            self.assertEqual(cm.choose_reachable([("8.8.8.8:1194/udp", b"udp")],
+                                                 self.state, self.now),
+                             ("8.8.8.8:1194/udp", b"udp"))
+            probe.assert_not_called()
+
+    def test_probe_rejects_private_ipv4_and_handles_socket_error(self):
+        with patch.object(cm.socket, "create_connection", side_effect=OSError(113, "No route")) as connect:
+            self.assertFalse(cm.tcp_reachable("8.8.8.8:1194/tcp"))
+            connect.assert_called_once_with(("8.8.8.8", 1194), timeout=cm.PROBE_TIMEOUT)
+            with self.assertRaises(ValueError):
+                cm.tcp_reachable("10.0.0.1:1194/tcp")
+            self.assertEqual(connect.call_count, 1)
 
     def test_no_eligible_retains_config(self):
         self.state["failures"] = 2
@@ -151,7 +213,7 @@ class ManagerTests(unittest.TestCase):
         current = self.config.read_bytes()
         previous = b"previous verified fixture"
         (cm.STATE / "last-good.ovpn").write_bytes(previous)
-        self.state.update(failures=2, last_attempt=self.now - 200,
+        self.state.update(failures=2, last_attempt=self.now - 200, last_catalog=self.now - 60,
                           pending=digest(current), pending_kind="candidate",
                           pending_since=self.now - 200, pending_country="VN",
                           good=digest(previous), good_country="JP")
