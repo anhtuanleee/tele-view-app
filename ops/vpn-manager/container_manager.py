@@ -6,7 +6,7 @@ import re
 import time
 from pathlib import Path
 
-from manager import (atomic, candidates, digest, fetch_catalog, secure_path,
+from manager import (atomic, candidates, digest, fetch_catalog, secure_path, sanitize,
                      COOLDOWN, THRESHOLD, RETRY_ENDPOINT)
 
 CONFIG = Path("/managed-config/custom.ovpn")
@@ -64,7 +64,7 @@ def health(now, wanted):
 def defaults():
     return {"failures": 0, "last_attempt": 0, "recent": {}, "pending": "",
             "pending_since": 0, "pending_kind": "", "pending_country": "",
-            "good": "", "good_country": ""}
+            "good": "", "good_country": "", "migration_from": ""}
 
 
 def load():
@@ -89,8 +89,53 @@ def mark_good(state, raw, country):
     save(state)
 
 
+def migrate_pending_protocol(state, raw, now):
+    """Repair only a manager-generated pending config from the older version.
+
+    Keep TLS, endpoint, backups, recent addresses and the attempt cooldown.
+    The journaled old/new digests make a crash during migration resumable.
+    """
+    current = digest(raw)
+    old = state["migration_from"]
+    if old and current == state["pending"]:
+        state["migration_from"] = ""
+        save(state)
+        return True
+    if current not in {state["pending"], old} or state["pending_kind"] not in {"candidate", "rollback"}:
+        if old:
+            state["migration_from"] = ""
+            save(state)
+        return False
+    match = re.search(rb"(?m)^proto (tcp4-client|udp4)$", raw)
+    if not match:
+        return False
+    remote = re.search(rb"(?m)^remote ([0-9.]+) [0-9]+$", raw)
+    if not remote:
+        return False
+    protocol = b"tcp" if match[1] == b"tcp4-client" else b"udp"
+    corrected = raw[:match.start(1)] + protocol + raw[match.end(1):]
+    # Exact reproduction by the restricted generator ensures no unexpected
+    # directives or changed trust settings are silently promoted.
+    try:
+        _, canonical = sanitize(raw, remote[1].decode("ascii"))
+    except (ValueError, KeyError, UnicodeError):
+        return False
+    if corrected != canonical or (old and digest(corrected) != state["pending"]):
+        return False
+    state.update(migration_from=current, pending=digest(corrected),
+                 pending_since=now, failures=0)
+    save(state)
+    atomic(CONFIG, corrected)
+    state["migration_from"] = ""
+    save(state)
+    log.info("event=protocol_migrated proto=%s", protocol.decode("ascii"))
+    return True
+
+
 def tick(country, state, now):
     raw = read_config(CONFIG)
+    if migrate_pending_protocol(state, raw, now):
+        return
     wanted = digest(raw)
     status = health(now, wanted)
     if state["pending"] and state["pending"] != wanted:

@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import container_manager as cm
-from manager import digest
+from manager import digest, sanitize
 from test_manager import RAW, catalog
 
 
@@ -41,6 +41,44 @@ class ManagerTests(unittest.TestCase):
     def marker(self, status, ts=None, hash_=None):
         self.status.write_text(f"{status} {hash_ or digest(self.config.read_bytes())} "
                                f"{self.now if ts is None else ts}\n")
+
+    def test_migrate_incompatible_pending_proto(self):
+        for alias, normalized in ((b"tcp4-client", b"tcp"), (b"udp4", b"udp")):
+            with self.subTest(alias=alias):
+                _, good = sanitize(RAW.replace(b"proto udp", b"proto " + normalized), "8.8.8.8")
+                old = good.replace(b"proto " + normalized + b"\n", b"proto " + alias + b"\n")
+                self.config.write_bytes(old)
+                self.state.update(pending=digest(old), pending_kind="candidate",
+                                  pending_country="VN", last_attempt=self.now - 100,
+                                  recent={"8.8.8.8": self.now - 100})
+                cm.tick("VN", self.state, self.now)
+                self.assertEqual(self.config.read_bytes(), good)
+                self.assertEqual(self.state["pending"], digest(good))
+                self.assertEqual(self.state["migration_from"], "")
+                self.assertEqual(self.state["last_attempt"], self.now - 100)
+                self.assertIn(b"remote-cert-tls server", good)
+                self.marker("healthy")
+                cm.tick("VN", self.state, self.now)
+                self.assertEqual(self.state["good"], digest(good))
+        self.fetch.assert_not_called()
+
+    def test_resume_migration_after_interrupted_config_write(self):
+        _, good = sanitize(RAW, "8.8.8.8")
+        old = good.replace(b"proto udp\n", b"proto udp4\n")
+        self.config.write_bytes(old)
+        self.state.update(pending=digest(good), migration_from=digest(old),
+                          pending_kind="candidate", pending_country="VN")
+        cm.tick("VN", self.state, self.now)
+        self.assertEqual(self.config.read_bytes(), good)
+        self.assertEqual(self.state["migration_from"], "")
+        self.fetch.assert_not_called()
+
+    def test_do_not_migrate_untracked_config(self):
+        seed = self.config.read_bytes().replace(b"proto udp", b"proto tcp4-client")
+        self.config.write_bytes(seed)
+        cm.tick("VN", self.state, self.now)
+        self.assertEqual(self.config.read_bytes(), seed)
+        self.fetch.assert_not_called()
 
     def test_seed_only_once(self):
         original = self.config.read_bytes()

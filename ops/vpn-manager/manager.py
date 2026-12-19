@@ -24,9 +24,10 @@ THRESHOLD = 3
 COOLDOWN = 600
 RETRY_ENDPOINT = 3600
 MAX_CATALOG = 8 * 1024 * 1024
-PROTOS = {"udp": "udp4", "udp4": "udp4", "tcp": "tcp4-client",
-          "tcp-client": "tcp4-client", "tcp4": "tcp4-client",
-          "tcp4-client": "tcp4-client"}
+# Gluetun parses the custom config before OpenVPN: emit only tcp/udp,
+# even when the source uses an OpenVPN-specific client/IPv4 alias.
+PROTOS = {"udp": "udp", "udp4": "udp", "tcp": "tcp",
+          "tcp-client": "tcp", "tcp4": "tcp", "tcp4-client": "tcp"}
 CIPHERS = {"AES-128-CBC", "AES-256-CBC", "AES-128-GCM", "AES-256-GCM"}
 IGNORE = {"client", "dev", "resolv-retry", "nobind", "persist-key",
           "persist-tun", "verb", "auth-user-pass", "auth-nocache", "mute",
