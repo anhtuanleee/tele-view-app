@@ -30,6 +30,8 @@ class ManagerTests(unittest.TestCase):
         # tests may run as an unprivileged runner.
         patch.object(cm, "secure_path").start()
         self.fetch = patch.object(cm, "fetch_catalog", return_value=catalog()).start()
+        self.web = patch.object(cm, "web_candidates", return_value=[]).start()
+        patch.dict(os.environ, {"VPN_MANAGER_WEB_FALLBACK": "true"}).start()
         self.now = int(time.time())
         patch.object(cm.time, "time", return_value=self.now).start()
         cm.bootstrap()
@@ -188,6 +190,64 @@ class ManagerTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 cm.tcp_reachable("10.0.0.1:1194/tcp")
             self.assertEqual(connect.call_count, 1)
+
+    def test_web_fallback_after_empty_csv_and_different_transport(self):
+        _, current = sanitize(RAW, "8.8.8.8")
+        _, alternate = sanitize(RAW.replace(b"proto udp", b"proto tcp"), "8.8.8.8")
+        self.config.write_bytes(current)
+        self.state.update(failures=2, recent={"8.8.8.8": self.now - 30})
+        self.marker("unhealthy")
+        self.web.return_value = [("8.8.8.8:1194/tcp", alternate)]
+        with patch.object(cm, "tcp_reachable", return_value=True):
+            cm.tick("VN", self.state, self.now)
+        self.assertEqual(self.config.read_bytes(), alternate)
+        self.assertIn("8.8.8.8:1194/tcp", self.state["recent"])
+        self.assertIn("8.8.8.8:1194/udp", self.web.call_args.args[1])
+
+    def test_web_after_csv_fetch_error(self):
+        self.state["failures"] = 2
+        self.marker("unhealthy")
+        self.fetch.side_effect = OSError("catalog unavailable")
+        ep, config = sanitize(RAW, "8.8.8.8")
+        self.web.return_value = [(ep, config)]
+        cm.tick("VN", self.state, self.now)
+        self.assertEqual(self.config.read_bytes(), config)
+
+    def test_web_disabled_and_not_called_when_csv_succeeds(self):
+        self.state["failures"] = 2
+        self.marker("unhealthy")
+        cm.tick("VN", self.state, self.now)
+        self.web.assert_not_called()
+        self.state.update(failures=2, last_attempt=0, last_catalog=0)
+        self.marker("unhealthy")
+        self.fetch.return_value = catalog("JP")
+        with patch.dict(os.environ, {"VPN_MANAGER_WEB_FALLBACK": "false"}):
+            cm.tick("VN", self.state, self.now)
+        self.web.assert_not_called()
+
+    def test_shared_tcp_probe_budget_and_no_duplicate_download(self):
+        self.state["failures"] = 2
+        self.marker("unhealthy")
+        options = [(f"8.8.8.{i}:1194/tcp", b"config") for i in range(1, 3)]
+        self.web.return_value = [("9.9.9.9:1194/tcp", b"config"),
+                                 ("9.9.9.9:443/tcp", b"config")]
+        with patch.object(cm, "candidates", return_value=options), patch.object(
+                cm, "tcp_reachable", return_value=False) as probe:
+            cm.tick("VN", self.state, self.now)
+        self.assertEqual(probe.call_count, cm.MAX_TCP_PROBES)
+        self.assertTrue({ep for ep, _ in options}.issubset(self.web.call_args.args[1]))
+
+    def test_web_does_not_switch_if_health_recovers(self):
+        self.state["failures"] = 2
+        self.marker("unhealthy")
+        self.fetch.return_value = catalog("JP")
+        raw = self.config.read_bytes()
+        def fallback(*args):
+            self.marker("healthy")
+            return [sanitize(RAW, "8.8.8.8")]
+        self.web.side_effect = fallback
+        cm.tick("VN", self.state, self.now)
+        self.assertEqual(self.config.read_bytes(), raw)
 
     def test_no_eligible_retains_config(self):
         self.state["failures"] = 2

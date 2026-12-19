@@ -63,6 +63,7 @@ services:
     environment:
       VPN_MANAGER_ENABLED: "${VPN_MANAGER_ENABLED:-true}"
       VPN_MANAGER_COUNTRY: "${VPN_MANAGER_COUNTRY:-VN}"
+      VPN_MANAGER_WEB_FALLBACK: "${VPN_MANAGER_WEB_FALLBACK:-true}"
     volumes:
       - type: bind
         source: /etc/teleview/vpngate/custom.ovpn

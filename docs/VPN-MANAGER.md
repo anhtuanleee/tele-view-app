@@ -17,6 +17,7 @@ phản ứng với sức khỏe tunnel, không phản ứng với lỗi TikTok, 
    ```dotenv
    VPN_MANAGER_ENABLED=true
    VPN_MANAGER_COUNTRY=VN
+   VPN_MANAGER_WEB_FALLBACK=true
    ```
    Có thể đặt `GLUETUN_IMAGE=qmcgaw/gluetun:v3.41.3` nếu đây là phiên bản
    đã kiểm tra tương thích của gateway hiện tại; mặc định giữ image v3 như trước.
@@ -49,7 +50,7 @@ Telegram Bot --> teleview-proxy --> vpngate (Gluetun + supervisor)
                                       |
                          vpn-state (backups + cooldown)
                                       |
-                         official HTTPS catalog (VPN Gate)
+                         official HTTPS CSV + web list (VPN Gate)
 ```
 
 - Manager không kết nối vào network proxy, không nhận token/cookie của bot.
@@ -64,7 +65,8 @@ Telegram Bot --> teleview-proxy --> vpngate (Gluetun + supervisor)
   hash snapshot mới được dùng. Ba lần unhealthy liên tiếp mới gọi catalog.
   Marker stale, stopped, starting hoặc sai hash thì không thay config.
 - Chỉ chọn public IPv4 trong country được cấu hình, ưu tiên Score/Uptime,
-  loại IP hiện tại và IP đã thử trong 15 phút. Fetch HTTPS trực tiếp có giới
+  loại endpoint hiện tại (IP + port + protocol) và endpoint đã thử trong
+  15 phút, không loại cả relay khi còn transport khác. Fetch HTTPS trực tiếp có giới
   hạn. Cấu hình từ catalog được tái tạo theo allowlist; TLS server verification
   và TLS >=1.2 bắt buộc. Không chấp nhận script/plugin/đường dẫn tùy ý.
   CA do relay công bố không đảm bảo relay đáng tin cậy.
@@ -138,3 +140,54 @@ tiếp theo, không ngắt tunnel đang healthy.
 
 Phương án systemd cũ vẫn nằm trong [VPN-MANAGER-SYSTEMD.md](VPN-MANAGER-SYSTEMD.md)
 dành riêng cho compose.vpn-gate.manual.yml, không dùng song song.
+
+
+## Dự phòng danh sách chính thức và OpenVPN TCP/UDP
+
+**Không phải nhà cung cấp thứ hai.** VPN Gate cung cấp CSV và trang web chính
+thức; một relay có thể công bố cả TCP và UDP với file riêng, trong khi CSV
+chỉ chứa một cấu hình cho một dòng. Nếu CSV lỗi, không có cấu hình đủ điều
+kiện hoặc mọi TCP endpoint được kiểm tra đều không kết nối được, manager
+có thể tra thêm trang chính thức `https://www.vpngate.net/en/`.
+
+- Mặc định bật với country VN. Để tắt ngay qua Dokploy, đặt
+  `VPN_MANAGER_WEB_FALLBACK=false` và Deploy lại VPN Gateway.
+- Chỉ đọc các dòng có tên nước Việt Nam rõ ràng, IP public xuất hiện trong
+  cùng dòng và link OpenVPN hợp lệ. Chỉ tải từ origin HTTPS cố định của
+  VPN Gate; không đi theo redirect hoặc URL nguồn ngoài.
+- Mỗi lượt tải tối đa 3 cấu hình công bố, xoay vị trí bắt đầu ở các lượt sau
+  để không kẹt mãi ở những file đầu không hợp lệ. Tổng TCP probe giữa hai
+  nguồn vẫn tối đa 3. Không đoán cổng và không sửa TCP thành UDP.
+- File tải về phải trùng IP, cổng, giao thức đã công bố và vượt qua bộ lọc
+  hiện có (TLS server, TLS >= 1.2, không script/plugin). Không dùng thông tin
+  đăng nhập khác, không cần gia hạn tài khoản. Không tự chuyển sang nước khác.
+- Không xoá volume/đổi seed, không thêm service, không thay CPU/RAM, không
+  thay giới hạn VPS. Lịch sử IP cũ có thể thử transport khác sau cooldown;
+  các lượt mới lưu theo endpoint.
+- HTML không phải API ổn định; khi trang thay đổi cấu trúc, parser bỏ qua
+  dữ liệu không nhận diện được. Khi không có relay Việt Nam thật sự hoạt động,
+  gateway vẫn không thể phục hồi; không mở trực tiếp ra ngoài VPN.
+- Gluetun hiện chỉ hỗ trợ OpenVPN/WireGuard. Chưa tích hợp SoftEther
+  hay VPN.lat: chưa xác minh client/config chính thức phù hợp với gateway
+  headless và yêu cầu kiểm tra chứng chỉ/kill switch. Không dùng API không
+  được công bố, proxy công cộng ngẫu nhiên hoặc VPN miễn phí hết hạn.
+
+### Log kiểm tra
+
+```bash
+sudo docker logs --tail 100 tele-view-app-vpn-getway-xdvsbt-vpn-manager-1
+sudo docker ps --filter name=tele-view-app-vpn-getway-xdvsbt --format 'table {{.Names}}\t{{.Status}}'
+```
+
+- `event=catalog_result source=csv country=VN eligible=N`: CSV được đọc.
+- `event=catalog_fallback source=official_web`: chuyển sang trang chính thức.
+- `event=catalog_result source=official_web ... published=N eligible=M`:
+  số endpoint công bố và số endpoint đủ điều kiện trước khi tải file.
+- `event=web_config_rejected`: file không đúng quy tắc; không ghi vào gateway.
+- `event=relay_attempt`, sau đó `event=recovered`: thử cấu hình và tunnel
+  healthy theo heartbeats của gateway; vẫn cần xác minh IP đầu ra qua proxy.
+- `event=no_reachable_relay`: chưa có cấu hình có thể thử, tiếp tục chờ
+  cooldown. Không phải lỗi bot và không nên restart toàn bộ Docker.
+
+Các test offline mô phỏng HTML/link theo định dạng VPN Gate công bố,
+không xác nhận relay hiện đang sống hay đảm bảo HTML không đổi.
