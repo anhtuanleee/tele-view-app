@@ -1,0 +1,46 @@
+# Separate Dokploy Compose app. No public port or domain is required.
+services:
+  vpngate:
+    image: "${GLUETUN_IMAGE:-qmcgaw/gluetun:v3}"
+    restart: unless-stopped
+    init: true
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    environment:
+      VPN_SERVICE_PROVIDER: custom
+      VPN_TYPE: openvpn
+      OPENVPN_CUSTOM_CONFIG: /gluetun/custom.ovpn
+      OPENVPN_USER: "${OPENVPN_USER:-vpn}"
+      OPENVPN_PASSWORD: "${OPENVPN_PASSWORD:-vpn}"
+      HTTPPROXY: "on"
+      HTTPPROXY_LOG: "off"
+      HTTPPROXY_LISTENING_ADDRESS: ":8888"
+      FIREWALL: "on"
+      FIREWALL_INPUT_PORTS: "8888"
+      HEALTH_RESTART_VPN: "on"
+    volumes:
+      - type: bind
+        source: /etc/teleview/vpngate/custom.ovpn
+        target: /gluetun/custom.ovpn
+        read_only: true
+        bind:
+          create_host_path: false
+    networks:
+      proxy:
+        aliases:
+          - vpngate
+    cpus: 0.5
+    mem_limit: 256m
+    mem_reservation: 64m
+    pids_limit: 128
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"
+networks:
+  proxy:
+    external: true
+    name: teleview-proxy

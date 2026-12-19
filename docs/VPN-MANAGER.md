@@ -1,119 +1,120 @@
-# VPN Manager — tự phục hồi tunnel cho TeleView
+# VPN Manager — cùng Compose app trên Dokploy
 
-Chạy ngoài container trên VPS Ubuntu bằng systemd timer. Chỉ quản lý
-một gateway Gluetun đã được quản trị viên cấu hình. Không đổi bot, token,
-Docker daemon, mạng host, Swarm hay các app khác; không truy cập Docker
-socket từ container. Không sử dụng kết quả truy cập TikTok hoặc lỗi nội dung
-để chọn endpoint. Chỉ dùng cho kết nối hợp pháp và nội dung được phép truy cập.
+Một app VPN Gateway, hai service. Không clone repo thủ công, không dùng systemd,
+không mount Docker socket, không cấp NET_ADMIN hay privileged cho manager.
+Chỉ sử dụng cho kết nối được phép và nội dung được phép truy cập. Manager chỉ
+phản ứng với sức khỏe tunnel, không phản ứng với lỗi TikTok, đăng nhập, tuổi,
+403, 429 hoặc lỗi truy cập nội dung.
 
-## Chính sách phục hồi
+## Nâng cấp gateway đang có (Oracle ARM64)
 
-- Mỗi phút đọc Docker health của container đã chỉ định; healthy thì không
-  gọi catalog, không restart. Container stopped/starting/missing không bị ép chạy.
-- Ba lần unhealthy liên tiếp: lấy CSV từ HTTPS chính thức của VPN Gate.
-  Chỉ chọn IP public IPv4 thuộc quốc gia cấu hình, ưu tiên Score rồi Uptime,
-  loại IP hiện tại và IP đã thử trong 60 phút.
-- Không chạy file tải từ Internet nguyên trạng: tạo lại cấu hình từ tập
-  tùy chọn cho phép (remote, proto, crypto, inline PEM); bắt buộc kiểm tra
-  chứng chỉ server và TLS >= 1.2. Không script, plugin, file path ngoài
-  cấu hình hoặc tùy chọn tùy ý. Có thể từ chối relay cũ dù chúng xuất hiện
-  trong catalog. CA relay do catalog cung cấp không phải bảo đảm relay
-  đáng tin cậy; không chuyển cookie, token, dữ liệu nhạy cảm qua relay.
-- Backup root-only, thay file bằng atomic rename, restart đúng container ID,
-  chờ tối đa 100 giây cho Docker health và kiểm tra file mount thực tế.
-- Nếu hết thời gian và vẫn unhealthy, có thể rollback về file trước đó đã
-  được chính manager xác nhận healthy. File ban đầu được lưu cho admin,
-  không tự khôi phục file cũ chưa được xác minh. Nếu Docker lỗi hoặc
-  container bị thay đổi giữa chừng, manager dừng lần thử, giữ firewall và
-  tiếp tục ở chu kỳ sau; không restart container thay thế.
-- Tối thiểu 10 phút giữa các lần đổi cấu hình, kể cả catalog lỗi.
-  Không có relay phù hợp thì giữ cấu hình và thử lại sau. Không tự
-  chuyển sang quốc gia khác, không tắt firewall, không fallback direct.
-- Systemd giới hạn CPU 20% của một core, RAM 128 MiB và thời gian 240 giây.
-  Gateway hiện tại vẫn chịu giới hạn 0.5 CPU / 256 MiB và quota Docker chung.
+1. Merge PR; mở Dokploy → Projects → Tele View App → VPN Gateway hiện tại
+   (ví dụ app `tele-view-app-vpn-getway-xdvsbt`).
+2. General: Branch `main`; Compose Path `./compose.vpn-gate.yml`;
+   Compose Type Docker Compose, không Stack. Giữ nguyên tên app, proxy network
+   `teleview-proxy`, thông tin đăng nhập VPN đã có. Không tạo app mới.
+3. Environment (không bắt buộc, đây là mặc định):
+   ```dotenv
+   VPN_MANAGER_ENABLED=true
+   VPN_MANAGER_COUNTRY=VN
+   ```
+   Có thể đặt `GLUETUN_IMAGE=qmcgaw/gluetun:v3.41.3` nếu đây là phiên bản
+   đã kiểm tra tương thích của gateway hiện tại; mặc định giữ image v3 như trước.
+4. Save → Deploy. Kiểm tra tab Deployments (hai image build), Containers
+   (`vpngate` và `vpn-manager`), Logs. Dừng nếu có lỗi build, seed, TUN hoặc TLS.
+   Không bật public port/domain, không restart bot.
+5. Log manager `event=seed_initialized` (lần đầu), `event=manager_ready`.
+   Gateway có thể chưa healthy nếu relay cũ bị hỏng; đợi ba lần kiểm tra
+   unhealthy liên tiếp rồi xem log phục hồi. Khi healthy, gửi nội dung công khai
+   được phép vào bot để kiểm tra end-to-end.
 
-VPN Gate là dịch vụ tình nguyện, không có SLA. Manager giúp tự phục hồi,
-không bảo đảm kết nối 24/7, IP cố định hay tải thành công tất cả nội dung.
+**Điều kiện sẵn có:** Docker Engine / Compose, network `teleview-proxy`,
+TUN, file seed root-owned `/etc/teleview/vpngate/custom.ovpn` (file đã mount
+trong gateway hiện tại). File host chỉ được đọc để khởi tạo volume trống.
+Không sửa hay ghi đè file host, không phải thay file thủ công khi relay lỗi.
+Nếu chưa có seed trong một VPS mới, tạo bằng phương án cài ban đầu trong
+[VPN-GATEWAY.md](VPN-GATEWAY.md); bản này không tự tạo quyền truy cập ngoài
+cấu hình VPN đã có. Nếu đã cài timer systemd ở bản cũ, disable và chờ service
+cũ hoàn thành trước khi chuyển (không cần thao tác nếu chưa cài):
+`sudo systemctl disable --now teleview-vpn-manager.timer`.
 
-## Cài đặt sau khi merge
+## Kiến trúc
 
-Kiểm tra container production và cấu hình:
-
-```bash
-sudo docker ps --filter label=com.docker.compose.service=vpngate \
-  --format 'table {{.Names}}\t{{.Status}}'
-sudo ls -ld /etc/teleview /etc/teleview/vpngate
-sudo ls -l /etc/teleview/vpngate/custom.ovpn
+```text
+Telegram Bot --> teleview-proxy --> vpngate (Gluetun + supervisor)
+                                      |                  |
+                         vpn-config (read-only)   vpn-health (write)
+                                      |                  |
+                         vpn-manager (separate direct egress network)
+                                      |
+                         vpn-state (backups + cooldown)
+                                      |
+                         official HTTPS catalog (VPN Gate)
 ```
 
-Hai directory và file phải thuộc root, không cho group/other ghi, không
-phải symlink. Gateway phải đang chạy, kể cả unhealthy, dùng Compose
-VPN Gateway production từ repo. Không chạy installer từ nguồn chưa review.
+- Manager không kết nối vào network proxy, không nhận token/cookie của bot.
+- Gateway chỉ đọc volume config; mỗi lần start copy config sang snapshot
+  riêng rồi chạy Gluetun. Supervisor ghi status + SHA-256 snapshot + timestamp
+  vào volume health qua thao tác atomic; manager chỉ đọc.
+- Supervisor kiểm tra health nội bộ Gluetun mỗi 5 giây, với grace period
+  45 giây khi khởi động. Khi config thay đổi, supervisor dừng Gluetun và
+  thoát container; Docker restart policy `unless-stopped` khởi động lại
+  gateway. Không gọi Docker API; healthcheck gốc của image còn nguyên.
+- Manager kiểm tra marker mỗi 60 giây. Chỉ marker mới (<=30 giây) và đúng
+  hash snapshot mới được dùng. Ba lần unhealthy liên tiếp mới gọi catalog.
+  Marker stale, stopped, starting hoặc sai hash thì không thay config.
+- Chỉ chọn public IPv4 trong country được cấu hình, ưu tiên Score/Uptime,
+  loại IP hiện tại và IP đã thử trong 60 phút. Fetch HTTPS trực tiếp có giới
+  hạn. Cấu hình từ catalog được tái tạo theo allowlist; TLS server verification
+  và TLS >=1.2 bắt buộc. Không chấp nhận script/plugin/đường dẫn tùy ý.
+  CA do relay công bố không đảm bảo relay đáng tin cậy.
+- Cooldown 10 phút giữa lần thử, kể cả khi khởi động lại. Nếu candidate chưa
+  healthy sau grace 180 giây và đủ ba lỗi, có thể rollback về config manager
+  đã xác nhận healthy cùng country. Không tự downgrade về seed chưa kiểm tra.
+- Nếu Gluetun process thoát ngay vì config lỗi, supervisor vẫn báo unhealthy
+  để manager có thể thay candidate; không còn proxy phục vụ. Nếu toàn bộ
+  container bị dừng, marker hết hạn và manager không can thiệp.
+- Gateway: 0.5 CPU / 256 MiB. Manager: 0.2 CPU / 128 MiB, cap_drop ALL,
+  read-only rootfs. Cả hai tiếp tục nằm trong quota Docker chung trên VPS.
 
-Tải source về một directory riêng. Nếu đã clone trước đó, dùng git pull
-sau khi kiểm tra đúng repo/branch thay vì clone đè.
+VPN Gate là relay tình nguyện, có thể offline, không có SLA 24/7. Nếu không có
+relay đáp ứng kiểm tra TLS, manager giữ fail-closed và thử lại sau cooldown.
+Seed ban đầu được giữ nguyên theo cấu hình admin đã sử dụng; review TLS của
+seed riêng. Không hạ yêu cầu TLS khi tải cấu hình mới.
 
-```bash
-git clone --branch main https://github.com/anhtuanleee/tele-view-app.git ~/teleview-manager-src
-cd ~/teleview-manager-src
-sudo bash ops/vpn-manager/install.sh tele-view-app-vpn-getway-xdvsbt-vpngate-1 VN
-```
+## Quan sát và bảo trì trong Dokploy
 
-Thay tên container nếu Dokploy tạo tên khác. VN là lựa chọn quản trị viên
-cho gateway hiện tại, có thể chọn quốc gia được phép khác khi cài.
-Repo private: dùng phương thức GitHub đã cấu hình trên VPS, không đặt
-token trong URL hoặc gửi token vào terminal log.
-
-Không cần thêm VPN manager vào Dokploy, không redeploy bot, không publish port.
-Timer tự bật lại sau reboot. Kiểm tra ngay một lần nếu cần:
-
-```bash
-sudo systemctl start teleview-vpn-manager.service
-sudo systemctl list-timers teleview-vpn-manager.timer
-sudo journalctl -u teleview-vpn-manager --since '15 min ago' --no-pager
-sudo docker ps --filter label=com.docker.compose.service=vpngate \
-  --format 'table {{.Names}}\t{{.Status}}'
-```
-
-Đọc log trực tiếp: `sudo journalctl -u teleview-vpn-manager -f`
-
-| Event | Ý nghĩa |
+| Log manager | Ý nghĩa |
 |---|---|
-| wait | Chưa đủ 3 lần lỗi hoặc đang cooldown |
-| defer | Gateway chưa sẵn sàng hoặc đã thay đổi |
-| relay_attempt | Thử cấu hình relay mới |
-| recovered / verified_healthy | Docker healthy và mount đúng |
-| relay_unhealthy | Relay mới chưa sẵn sàng trong thời gian kiểm tra |
-| no_eligible_relay | Không có cấu hình phù hợp/đạt yêu cầu |
-| rollback_to_previous_verified_config | Đã yêu cầu restart với config tốt trước đó (chờ kiểm tra lại) |
-| manager_deferred | Lỗi thao tác/HTTPS/guard, xem trạng thái Docker và unit |
+| seed_initialized | Đã copy seed vào volume, chỉ một lần |
+| manager_ready | Manager đã chạy |
+| wait | Chờ đủ lỗi hoặc cooldown |
+| relay_attempt | Đã ghi cấu hình mới; gateway sẽ tự restart |
+| recovered | Marker healthy đúng hash config |
+| no_eligible_relay | Không có relay đạt yêu cầu |
+| rollback_to_previous_verified_config | Đã yêu cầu gateway chạy config tốt trước đó |
+| defer | Health chưa sẵn sàng, stale hoặc đang restart |
+| manager_start_failed / manager_deferred | Kiểm tra quyền seed/volume, kết nối/catalog |
 
-Để kiểm tra end-to-end, dùng test direct/VPN ở VPN-GATEWAY.md.
-Chỉ xác nhận VPN hoạt động khi gateway healthy và request test đi đúng route.
-Không dùng lỗi của nền tảng làm tín hiệu failover.
+Gateway log `event=config_changed restarting_gateway` là restart dự kiến.
+Dokploy có thể hiển thị gateway unhealthy vài phút trong quá trình thử.
+Manager không tự kết luận video tải được chỉ vì VPN healthy.
 
-## Bảo trì / rollback
+Muốn tạm dừng tự thay config: Environment `VPN_MANAGER_ENABLED=false`,
+Save/Deploy. Manager vẫn seed nếu volume trống; gateway giữ config hiện tại.
+Nếu cần quay về gateway trước đây: đổi Compose Path sang
+`./compose.vpn-gate.manual.yml`, Save/Deploy **cùng app**. Cấu hình host cũ
+không bị sửa và bản manual đọc lại file đó; kiểm tra file này vẫn phù hợp.
+Không xóa named volumes (config/state lưu config và backup). Khi chuyển về
+managed, existing named volume tiếp tục được sử dụng; seed cũ không ghi đè nó.
+Không cần xóa Docker network hoặc reset Swarm.
 
-Trước khi redeploy gateway, sửa file config hoặc đổi tên container:
+Ba named volume do Compose quản lý: `vpn-config`, `vpn-health`, `vpn-state`.
+Backup `original.ovpn`, `last-good.ovpn` và state JSON nằm trong vpn-state.
+Không đưa các file cấu hình hay backup vào GitHub; nếu cần thay seed thủ công
+sau khi đã có volume, dừng manager/gateway, backup trước và xử lý theo runbook,
+không xóa volume đang sử dụng. Thay VN chỉ có hiệu lực cho những lần failover
+tiếp theo, không ngắt tunnel đang healthy.
 
-```bash
-sudo systemctl disable --now teleview-vpn-manager.timer
-sudo systemctl is-active teleview-vpn-manager.service
-```
-
-Nếu service đang activating/active, chờ hoàn thành (tối đa 240 giây);
-không ngắt ngang một lần thay file. Sau khi bảo trì xong, nếu container name
-hoặc country thay đổi, sửa `/etc/teleview/vpn-manager.env` bằng sudoedit,
-kiểm tra lại bằng installer với đúng hai tham số, rồi enable timer.
-Khi thay nhà cung cấp/country, lưu state cũ riêng, không dùng backup của
-nhà cung cấp trước làm rollback cho kết nối mới.
-
-Backup ban đầu: `/var/lib/teleview-vpn-manager/original.ovpn`.
-Backup đã xác minh: `/var/lib/teleview-vpn-manager/last-good.ovpn`
-(chỉ tồn tại sau lần phục hồi khỏe đầu tiên). State và backup không đưa lên Git.
-Nếu cần khôi phục thủ công, review TLS và endpoint của file backup trước.
-Chỉ thay config khi timer disabled và không còn service đang chạy; restart
-đúng VPN gateway sau đó. Không dùng file cũ không xác minh.
-
-Lỗi chứng chỉ/TLS liên tục: giữ kiểm tra TLS, chọn relay được xác minh
-hoặc nhà cung cấp VPN có SLA. Không hạ yêu cầu TLS hoặc bỏ xác thực.
+Phương án systemd cũ vẫn nằm trong [VPN-MANAGER-SYSTEMD.md](VPN-MANAGER-SYSTEMD.md)
+dành riêng cho compose.vpn-gate.manual.yml, không dùng song song.

@@ -1,0 +1,4 @@
+ARG GLUETUN_IMAGE=qmcgaw/gluetun:v3
+FROM ${GLUETUN_IMAGE}
+COPY --chmod=0755 gateway-supervisor.sh /usr/local/bin/gateway-supervisor
+ENTRYPOINT ["/usr/local/bin/gateway-supervisor"]
