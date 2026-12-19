@@ -1,0 +1,11 @@
+[Unit]
+Description=Check TeleView VPN gateway every minute
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=60s
+AccuracySec=5s
+Unit=teleview-vpn-manager.service
+
+[Install]
+WantedBy=timers.target

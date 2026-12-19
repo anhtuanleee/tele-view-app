@@ -26,7 +26,8 @@ Telegram API <---- VPS direct ---- bot
 - Chỉ video TikTok đi qua proxy; album CDN, preview, dịch, API Telegram và
   các nền tảng khác giữ route hiện tại. Không gửi cookie đã cấu hình qua proxy.
 - Nếu proxied video bị từ chối hoặc VPN hỏng, bot không chuyển route tự động.
-  Gluetun thử khôi phục kết nối cùng cấu hình; không tự thay server.
+  Gluetun thử khôi phục kết nối cùng cấu hình; không tự thay server mặc định.
+  Có thể cài [VPN Manager](VPN-MANAGER.md) tùy chọn để phục hồi khi tunnel mất kết nối.
 
 ## 2. Chuẩn bị VPS
 

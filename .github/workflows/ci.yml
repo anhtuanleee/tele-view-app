@@ -30,6 +30,10 @@ jobs:
           docker compose -f compose.dokploy.vpn.yml config --quiet
           docker compose -f compose.vpn-gate.yml config --quiet
           python3 tests/check_compose.py
+      - name: VPN manager offline tests
+        run: |
+          python3 -m unittest discover -s ops/vpn-manager -p 'test_*.py' -v
+          bash -n ops/vpn-manager/install.sh
       - name: Build production image (ARM64)
         run: docker build --progress=plain -f Dockerfile.dokploy -t teleview-ci .
       - name: Unit and integration tests (no network, no token)
