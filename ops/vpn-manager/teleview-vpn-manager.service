@@ -1,0 +1,20 @@
+[Unit]
+Description=TeleView VPN gateway recovery (single container)
+After=docker.service network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/teleview/vpn-manager.env
+ExecStart=/usr/bin/python3 /usr/local/lib/teleview-vpn-manager/manager.py
+StateDirectory=teleview-vpn-manager
+StateDirectoryMode=0700
+UMask=0077
+ProtectSystem=strict
+ReadWritePaths=/etc/teleview/vpngate
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CPUQuota=20%
+MemoryMax=128M
+TimeoutStartSec=240
