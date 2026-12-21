@@ -1,5 +1,7 @@
 # VPN Manager — cùng Compose app trên Dokploy
 
+[Sơ đồ kiến trúc, luồng tải video và tự phục hồi VPN](ARCHITECTURE.md)
+
 Một app VPN Gateway, hai service. Không clone repo thủ công, không dùng systemd,
 không mount Docker socket, không cấp NET_ADMIN hay privileged cho manager.
 Chỉ sử dụng cho kết nối được phép và nội dung được phép truy cập. Manager chỉ
