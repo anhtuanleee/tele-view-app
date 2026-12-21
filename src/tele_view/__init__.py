@@ -236,8 +236,10 @@ class TeleView:
             except Exception as e:
                 self.failed += 1
                 if isinstance(e, video.VideoError):
-                    log.warning("event=job.failed job=%s platform=%s reason=%s upstream_status=%s http_status=%s elapsed_s=%.2f",
-                                job_id.get(), kind, e.code, e.upstream_status, e.http_status,
+                    log.warning("event=job.failed job=%s platform=%s reason=%s detail=%s extractor=%s "
+                                "target_kind=%s warning_detail=%s upstream_status=%s http_status=%s elapsed_s=%.2f",
+                                job_id.get(), kind, e.code, e.detail, e.extractor, e.target_kind,
+                                e.warning_detail, e.upstream_status, e.http_status,
                                 time.monotonic() - queued_at)
                 else:
                     log.warning("event=job.failed job=%s platform=%s reason=%s error_type=%s elapsed_s=%.2f",
