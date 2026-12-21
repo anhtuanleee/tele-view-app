@@ -12,7 +12,7 @@ from urllib.parse import urlparse
 import yt_dlp
 
 from .config import Config
-from .links import classify, is_youtube
+from .links import classify, is_youtube, normalize_url
 from .limits import reject_info
 from .media_errors import VideoError, explain_error as _explain, extractor_diagnostics, extractor_kind, url_kind
 from .telemetry import job_id
@@ -297,6 +297,8 @@ def download(url: str, cfg: Config, workdir: Path) -> Video:
         # Remove tracking; use the canonical Shorts URL. Keep classification as Shorts.
         key = urlparse(url).path.rstrip("/").rsplit("/", 1)[-1]
         url = f"https://www.youtube.com/shorts/{key}"
+    if platform == "reddit":
+        url = normalize_url(url)
     workdir.mkdir(parents=True, exist_ok=True)
     if shutil.disk_usage(workdir).free < cfg.min_free_mb * 1024 * 1024:
         raise _explain("TeleView_limit: disk_space")
