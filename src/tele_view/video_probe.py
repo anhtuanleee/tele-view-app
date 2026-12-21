@@ -36,7 +36,9 @@ def main() -> int:
                                             if s["codec_type"] == "audio"), None))
     except VideoError as e:
         result.update(status="video_failed", reason=e.code, message=str(e),
-                      upstream_status=e.upstream_status, http_status=e.http_status)
+                      upstream_status=e.upstream_status, http_status=e.http_status,
+                      detail=e.detail, extractor=e.extractor, target_kind=e.target_kind,
+                      warning_detail=e.warning_detail)
     except Exception:
         # Avoid printing exception strings with URL/cookies.
         result.update(status="video_failed", reason="runtime_error",
