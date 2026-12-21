@@ -14,7 +14,8 @@ import yt_dlp
 from .config import Config
 from .links import classify, is_youtube, normalize_url
 from .limits import reject_info
-from .media_errors import VideoError, explain_error as _explain, extractor_diagnostics, extractor_kind, url_kind
+from .media_errors import (VideoError, REDDIT_GATE_CODES, explain_error as _explain,
+                           extractor_diagnostics, extractor_kind, url_kind)
 from .telemetry import job_id
 
 log = logging.getLogger(__name__)
@@ -46,7 +47,8 @@ class Video:
 class _YdlLogger:
     """Capture structured diagnostics instead of raw yt-dlp text (may contain secrets)."""
 
-    def __init__(self):
+    def __init__(self, platform: str | None = None):
+        self.platform = platform
         self.challenge = None
         self.last_extractor = "none"
         self.last_warning = "none"
@@ -60,7 +62,7 @@ class _YdlLogger:
     def warning(self, msg: str) -> None:
         # YouTube's real failure reasons (bot checks, blocked clients) only show up as warnings
         # before the generic "Failed to extract any player response"
-        error = _explain(msg)
+        error = _explain(msg, platform=self.platform)
         detail, extractor, _ = extractor_diagnostics(msg)
         self.last_warning = detail
         if extractor != "none":
@@ -79,8 +81,8 @@ class _YdlLogger:
         # Keep explicit restrictions (if present) ahead of a generic login/bot challenge.
         if error.blocked and error.code != "unsupported":
             if self.challenge is None or (
-                self.challenge.code in ("bot_check", "login_required")
-                and error.code not in ("bot_check", "login_required")
+                self.challenge.code in ("bot_check", "login_required", *REDDIT_GATE_CODES)
+                and error.code not in ("bot_check", "login_required", *REDDIT_GATE_CODES)
             ):
                 self.challenge = error
         log.warning("event=extract.warning job=%s reason=%s detail=%s extractor=%s upstream_status=%s http_status=%s",
@@ -110,7 +112,7 @@ def _ydl_opts(cfg: Config, workdir: Path, url: str) -> dict:
         "playlist_items": "1",
         "quiet": True,
         "noprogress": True,
-        "logger": _YdlLogger(),
+        "logger": _YdlLogger(classify(url)),
         "socket_timeout": 15,
         "retries": 1,
         "fragment_retries": 1,
@@ -331,7 +333,7 @@ def download(url: str, cfg: Config, workdir: Path) -> Video:
         with yt_dlp.YoutubeDL(opts) as ydl:
             info = ydl.extract_info(url, download=True)
     except yt_dlp.utils.DownloadError as e:
-        error = _explain(rejected or str(e))
+        error = _explain(rejected or str(e), platform=platform)
         if route == "vpn" and not error.blocked and not error.limit:
             raw = str(e).lower()
             if any(marker in raw for marker in ("proxyerror", "proxy error", "proxy connection",
@@ -343,6 +345,8 @@ def download(url: str, cfg: Config, workdir: Path) -> Video:
             error.code in ("unknown", "extractor", "no_video", "no_formats", "parse_failure", "format_unavailable", "unsupported")
             or (error.code in ("bot_check", "login_required")
                 and challenge.code not in ("bot_check", "login_required"))
+            or (platform == "reddit" and error.code in REDDIT_GATE_CODES
+                and challenge.code in ("private", "age_restricted", "restricted", "geo_restricted", "removed"))
         ):
             error = challenge
         detail, extractor, target = extractor_diagnostics(rejected or str(e))
