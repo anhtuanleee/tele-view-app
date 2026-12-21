@@ -1,5 +1,6 @@
 """Conservative classification of extractor messages, not proof of access rights."""
 import re
+from urllib.parse import urlsplit
 
 
 class VideoError(Exception):
@@ -15,6 +16,11 @@ class VideoError(Exception):
         self.code = code
         self.upstream_status = upstream_status
         self.http_status = http_status
+        # Optional safe diagnostic fields; never store raw messages or URLs.
+        self.detail = "none"
+        self.extractor = "none"
+        self.target_kind = "none"
+        self.warning_detail = "none"
 
 
 # Specific access restrictions must win over generic login/bot-check wording.
@@ -116,3 +122,79 @@ def public_post_fallback(kind: str, error: VideoError) -> bool:
         kind in ("tiktok", "facebook", "instagram", "reddit")
         and error.code in ("no_formats", "parse_failure")
     )
+
+
+def url_kind(url: str) -> str:
+    """Describe URL shape without emitting hostnames, accounts, IDs or queries."""
+    try:
+        parsed = urlsplit(url)
+        host = (parsed.hostname or "").lower().rstrip(".")
+        if parsed.scheme not in ("http", "https") or not host:
+            return "unknown"
+        if host != "tiktok.com" and not host.endswith(".tiktok.com"):
+            return "other_platform"
+        path = parsed.path.lower()
+        if path in ("", "/"):
+            return "tiktok_homepage"
+        if host in ("vt.tiktok.com", "vm.tiktok.com") or path.startswith("/t/"):
+            return "tiktok_short"
+        if re.match(r"^/@[^/]+/video/\d+(?:/|$)", path):
+            return "tiktok_video"
+        if re.match(r"^/@[^/]+/photo/\d+(?:/|$)", path):
+            return "tiktok_photo"
+        if path.startswith(("/login", "/signup")):
+            return "tiktok_login"
+        if path.startswith(("/captcha", "/verify", "/security")):
+            return "tiktok_challenge"
+        return "tiktok_other"
+    except (ValueError, UnicodeError):
+        return "unknown"
+
+
+def extractor_kind(message: str) -> str:
+    tag = re.search(r"\[(vm\.tiktok|tiktok|generic|youtube|instagram|facebook|reddit|twitter|douyin)\]",
+                    message[:512].lower())
+    return tag[1].replace(".", "_") if tag else "none"
+
+
+def extractor_diagnostics(message: str) -> tuple[str, str, str]:
+    """Return only controlled labels for operator logs, not raw upstream text."""
+    message = message[:8192]
+    lowered = message.lower()
+    extractor = extractor_kind(message)
+    unsupported = re.search(r"unsupported url:\s*(https?://[^\s<>]{1,2048})", message, re.I)
+    target = url_kind(unsupported[1]) if unsupported else "none"
+    # A generic extractor message alone is not proof of a redirect, an access
+    # restriction, deletion or a network failure.
+    if "unsupported url" in lowered:
+        detail = "unsupported_url"
+    elif "falling back on generic information extractor" in lowered:
+        detail = "generic_fallback"
+    elif "challenge" in lowered and any(t in lowered for t in ("failed", "unable", "could not")):
+        detail = "challenge_failed"
+    elif "redirect" in lowered and any(t in lowered for t in ("too many", "loop", "failed")):
+        detail = "redirect_failed"
+    elif any(t in lowered for t in ("unable to extract", "failed to extract", "cannot parse",
+                                    "unable to parse", "unable to find", "no json")):
+        detail = "extractor_parse_failed"
+    elif any(t in lowered for t in ("proxyerror", "proxy error", "proxy connection", "connect tunnel",
+                                    "tunnel connection failed", "unable to connect to proxy")):
+        detail = "proxy_connect_failed"
+    elif any(t in lowered for t in ("timeout", "timed out")):
+        detail = "timeout"
+    elif any(t in lowered for t in ("connection refused", "connection reset", "network is unreachable",
+                                    "remote end closed", "name resolution")):
+        detail = "connection_failed"
+    elif re.search(r"\bstatus code\s+\d{5}\b", lowered):
+        detail = "upstream_status"
+    elif re.search(r"\b(?:http (?:error|status)(?: code)?|status code)\s+[1-5]\d{2}\b", lowered):
+        detail = "http_status"
+    elif "requested format" in lowered or "no video formats" in lowered:
+        detail = "format_unavailable"
+    elif "teleview_limit:" in lowered:
+        detail = "resource_limit"
+    elif explain_error(message).blocked:
+        detail = "access_restriction"
+    else:
+        detail = "unclassified"
+    return detail, extractor, target

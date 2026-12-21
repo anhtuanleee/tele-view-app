@@ -303,6 +303,7 @@ class GatewayScriptTests(unittest.TestCase):
             script = script.replace("/managed-config", str(configdir)).replace(
                 "/managed-health", str(healthdir)).replace(
                 "/gluetun/custom.ovpn", str(gluetun / "custom.ovpn")).replace(
+                "/tmp/gluetun/ip", str(gluetun / "ip")).replace(
                 "/gluetun-entrypoint", str(stub)).replace("sleep 5", "sleep 0.05").replace(
                 "sleep 1", "sleep 0.05")
             wrapper = root / "wrapper.sh"
@@ -318,12 +319,35 @@ class GatewayScriptTests(unittest.TestCase):
                     time.sleep(0.04)
                 self.assertTrue(status.read_text().startswith("healthy "))
                 self.assertEqual((gluetun / "custom.ovpn").read_bytes(), b"seed")
+                # Observe IP changes without a network request. Invalid upstream
+                # content is ignored and never printed.
+                ipfile, history = gluetun / "ip", healthdir / "last-public-ip"
+
+                def wait_ip(expected):
+                    deadline = time.monotonic() + 3
+                    while time.monotonic() < deadline:
+                        if history.exists() and history.read_text().strip() == expected:
+                            return
+                        time.sleep(0.04)
+                    self.fail("IP observation not persisted")
+
+                ipfile.write_text("192.0.2.1\n")
+                wait_ip("192.0.2.1")
+                ipfile.write_text("secret-value\n")
+                time.sleep(0.15)
+                self.assertEqual(history.read_text().strip(), "192.0.2.1")
+                ipfile.write_text("198.51.100.2\n")
+                wait_ip("198.51.100.2")
                 replacement = configdir / "new"
                 replacement.write_bytes(b"candidate")
                 os.replace(replacement, config)
                 out, err = proc.communicate(timeout=5)
                 self.assertEqual(proc.returncode, 0, err.decode())
                 self.assertIn(b"config_changed", out)
+                self.assertIn(b"event=vpn.health_changed previous=starting status=healthy", out)
+                self.assertIn(b"event=vpn.ip_observed ip=192.0.2.1", out)
+                self.assertIn(b"event=vpn.ip_changed old_ip=192.0.2.1 new_ip=198.51.100.2", out)
+                self.assertNotIn(b"secret-value", out)
                 self.assertTrue(status.read_text().startswith("stopping "))
                 self.assertEqual((gluetun / "custom.ovpn").read_bytes(), b"seed")
             finally:
