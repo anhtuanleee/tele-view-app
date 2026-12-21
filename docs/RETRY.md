@@ -53,3 +53,30 @@ Nếu probe báo video_ready mà bot không gửi được thì kiểm tra uploa
 nếu báo video_failed thì xem reason, detail, extractor, HTTP status.
 Reddit có thể vẫn yêu cầu đăng nhập hoặc từ chối truy cập; chuẩn hóa link
 không bảo đảm mọi video đều tải được.
+
+### Khi Reddit báo HTTP 403
+
+Theo [Developer Platform & Accessing Reddit Data](https://support.reddithelp.com/hc/en-us/articles/14945211791892-Developer-Platform-Accessing-Reddit-Data),
+request từ mạng của nhà cung cấp hosting/cloud có thể yêu cầu OAuth hợp lệ hoặc
+đăng nhập. Reddit cũng yêu cầu [quyền truy cập và sử dụng được phê duyệt](https://support.reddithelp.com/hc/en-us/articles/42728983564564-Responsible-Builder-Policy).
+HTTP 403 một mình không chứng minh IP bị chặn, video bị xóa hay subreddit riêng tư.
+
+- `reddit_access_denied`: Reddit từ chối request, chưa biết lý do cụ thể.
+- `reddit_api_denied`: extractor báo rõ IP hiện tại không truy cập được API.
+- `reddit_auth_required`: extractor báo cần xác thực.
+- `private`, `age_restricted`, `restricted` và `rate_limited` vẫn được ưu tiên
+  nếu Reddit báo loại hạn chế cụ thể.
+
+Các lỗi này kết thúc job, không retry hoặc chuyển sang proxy/nguồn thay thế.
+Bot vẫn gửi lỗi có hướng dẫn, không đánh dấu video tải thành công.
+
+Nếu đã có quyền API/OAuth được Reddit cấp cho use case, xem
+[Data API Wiki](https://support.reddithelp.com/hc/en-us/articles/16160319875092-Reddit-Data-API-Wiki).
+Tuy nhiên [lịch chuyển đổi tháng 10/2026](https://support.reddithelp.com/hc/en-us/articles/54353370049684-Changelog-October-8-2026)
+thông báo đóng đăng ký API công khai mới ngày 31/10/2026 và chấm dứt phần API
+công khai còn lại tháng 3/2027. Kiểm tra hướng dẫn Developer Platform hiện hành;
+Devvit có phạm vi truy cập theo cài đặt và không đồng nghĩa với quyền tải mọi
+video về dịch vụ bên ngoài. Chỉ tích hợp theo phạm vi được Reddit chấp thuận.
+Không đưa cookie, password, client secret hay OAuth token vào chat/GitHub.
+Nếu chưa có quyền phù hợp, người dùng xem trực tiếp tại Reddit hoặc gửi file
+video mà họ có quyền tải và chia sẻ.
