@@ -47,6 +47,14 @@ PHOTO_PATHS = {
 }
 VIDEO_HOSTS = ("fb.watch", "v.redd.it")
 YOUTUBE_HOSTS = ("youtube.com", "youtu.be")
+REDDIT_POST_HOSTS = frozenset(("reddit.com", "www.reddit.com", "old.reddit.com",
+                              "new.reddit.com", "np.reddit.com", "m.reddit.com"))
+# Only canonical public post links; do not rewrite comment permalinks, /s/
+# share redirect URLs, signed media URLs or links with unknown query semantics.
+REDDIT_POST_PATH = re.compile(r"/r/([A-Za-z0-9_]{1,64})/comments/([A-Za-z0-9]{1,16})(?:/[^/]+)?/?", re.I)
+REDDIT_EPHEMERAL_QUERY = frozenset(("solution", "js_challenge", "jsc_token", "jsc_orig_r",
+                                    "$deep_link", "post_fullname", "post_index", "target_user",
+                                    "share", "share_id", "ref", "si", "rdt"))
 
 MAX_LINKS_PER_MESSAGE = 3
 MAX_URL_LENGTH = 2048
@@ -83,6 +91,14 @@ def normalize_url(url: str) -> str:
         m = re.search(r"/shorts/([a-zA-Z0-9_-]+)", urlparse(url).path, re.I)
         if m:
             return f"https://www.youtube.com/shorts/{m.group(1)}"
+    if _host(url) in REDDIT_POST_HOSTS:
+        parsed = urlparse(url)
+        match = REDDIT_POST_PATH.fullmatch(parsed.path)
+        keys = parse_qs(parsed.query, keep_blank_values=True)
+        if match and all(key.startswith("utm_") or key in REDDIT_EPHEMERAL_QUERY for key in keys):
+            # Never reuse a browser's challenge/session material. Request the ordinary
+            # permalink once; any access restriction from Reddit still applies.
+            return f"https://www.reddit.com/r/{match[1]}/comments/{match[2].lower()}/"
     return url
 
 
