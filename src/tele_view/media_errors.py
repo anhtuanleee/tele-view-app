@@ -97,6 +97,17 @@ def explain_error(error: str) -> VideoError:
                 return VideoError(message, limit=True, code=code, **details)
         return VideoError("Video vượt ngân sách xử lý của VPS.", limit=True, code="limit")
     for code, needles, reason, blocked, no_video in RULES:
+        # HTTP 5xx is an upstream service failure unless the message also
+        # identifies an access restriction. Do not relabel login/age gates.
+        if code == "unavailable" and details["http_status"] in (500, 502, 503, 504):
+            explicit_gate = any(
+                any(n in lowered for n in markers)
+                for gate, markers, _, denied, _ in RULES
+                if denied and gate != "unavailable"
+            )
+            if not explicit_gate:
+                return VideoError("Nền tảng đang gặp lỗi máy chủ tạm thời. Thử lại sau.",
+                                  code="upstream_temporary", **details)
         # 10231 is observed on region-limited TikTok posts, but it is not
         # a public, authoritative code mapping. Do not assert a definite cause.
         if code == "geo_restricted" and details["upstream_status"] == 10231:
@@ -131,6 +142,14 @@ def url_kind(url: str) -> str:
         host = (parsed.hostname or "").lower().rstrip(".")
         if parsed.scheme not in ("http", "https") or not host:
             return "unknown"
+        if host == "reddit.com" or host.endswith(".reddit.com"):
+            if re.match(r"^/r/[^/]+/comments/[a-z0-9]+(?:/|$)", parsed.path, re.I):
+                return "reddit_post"
+            return "reddit_other"
+        if host == "v.redd.it":
+            return "reddit_video"
+        if host == "redd.it":
+            return "reddit_short"
         if host != "tiktok.com" and not host.endswith(".tiktok.com"):
             return "other_platform"
         path = parsed.path.lower()
