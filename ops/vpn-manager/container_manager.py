@@ -191,8 +191,11 @@ def tick(country, state, now):
         save(state)
     if status == "healthy":
         if state["pending"] == wanted:
-            mark_good(state, raw, state["pending_country"])
-            log.info("event=recovered")
+            kind = state["pending_kind"]
+            recovered_country = state["pending_country"]
+            mark_good(state, raw, recovered_country)
+            log.info("event=recovered kind=%s country=%s config_hash=%s",
+                     kind, recovered_country, wanted)
         elif state["failures"]:
             state["failures"] = 0
             save(state)
@@ -223,7 +226,8 @@ def tick(country, state, now):
                              last_attempt=now)
                 save(state)
                 atomic(CONFIG, previous)
-                log.warning("event=rollback_to_previous_verified_config")
+                log.warning("event=rollback_to_previous_verified_config reason=candidate_unhealthy previous_hash=%s next_hash=%s",
+                            wanted, digest(previous))
                 return
     if now - state["last_attempt"] < COOLDOWN:
         log.info("event=wait cooldown")
@@ -283,13 +287,17 @@ def tick(country, state, now):
         log.info("event=defer configuration_or_health_changed")
         return
     applied_at = time.time()
+    failures = state["failures"]
+    source = "csv" if any(ep == endpoint for ep, _ in options) else "official_web"
     state["recent"][endpoint] = applied_at
     state.update(pending=digest(config), pending_since=applied_at,
                  pending_kind="candidate", pending_country=country, failures=0,
                  last_attempt=applied_at)
     save(state)
     atomic(CONFIG, config)
-    log.info("event=relay_attempt endpoint=%s country=%s", endpoint, country)
+    log.info("event=relay_attempt endpoint=%s country=%s source=%s reason=consecutive_unhealthy "
+             "failures=%s previous_hash=%s next_hash=%s",
+             endpoint, country, source, failures, wanted, digest(config))
 
 
 def main():
