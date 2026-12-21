@@ -14,7 +14,7 @@ import yt_dlp
 from .config import Config
 from .links import classify, is_youtube
 from .limits import reject_info
-from .media_errors import VideoError, explain_error as _explain
+from .media_errors import VideoError, explain_error as _explain, extractor_diagnostics, extractor_kind, url_kind
 from .telemetry import job_id
 
 log = logging.getLogger(__name__)
@@ -48,15 +48,23 @@ class _YdlLogger:
 
     def __init__(self):
         self.challenge = None
+        self.last_extractor = "none"
+        self.last_warning = "none"
 
     def debug(self, msg: str) -> None:
-        # Never log raw extractor diagnostics, even at DEBUG.
-        pass
+        # Track the last recognized extractor, without logging raw debug text.
+        extractor = extractor_kind(msg)
+        if extractor != "none":
+            self.last_extractor = extractor
 
     def warning(self, msg: str) -> None:
         # YouTube's real failure reasons (bot checks, blocked clients) only show up as warnings
         # before the generic "Failed to extract any player response"
         error = _explain(msg)
+        detail, extractor, _ = extractor_diagnostics(msg)
+        self.last_warning = detail
+        if extractor != "none":
+            self.last_extractor = extractor
         lowered = msg.lower()
         # A skipped format/PO-token client warning is not itself a content access
         # restriction. Only ignore precise technical warnings, never explicit gates.
@@ -75,8 +83,8 @@ class _YdlLogger:
                 and error.code not in ("bot_check", "login_required")
             ):
                 self.challenge = error
-        log.warning("event=extract.warning job=%s reason=%s upstream_status=%s http_status=%s",
-                    job_id.get(), error.code, error.upstream_status, error.http_status)
+        log.warning("event=extract.warning job=%s reason=%s detail=%s extractor=%s upstream_status=%s http_status=%s",
+                    job_id.get(), error.code, detail, self.last_extractor, error.upstream_status, error.http_status)
 
     info = error = debug
 
@@ -283,8 +291,8 @@ def download(url: str, cfg: Config, workdir: Path) -> Video:
     platform = classify(url) or "direct_media"
     started = time.monotonic()
     route = download_route(cfg, url)
-    log.info("event=extract.start job=%s platform=%s route=%s max_duration_s=%d",
-             job_id.get(), platform, route, cfg.max_video_seconds)
+    log.info("event=extract.start job=%s platform=%s route=%s input_kind=%s max_duration_s=%d",
+             job_id.get(), platform, route, url_kind(url), cfg.max_video_seconds)
     if platform == "youtube":
         # Remove tracking; use the canonical Shorts URL. Keep classification as Shorts.
         key = urlparse(url).path.rstrip("/").rsplit("/", 1)[-1]
@@ -335,9 +343,16 @@ def download(url: str, cfg: Config, workdir: Path) -> Video:
                 and challenge.code not in ("bot_check", "login_required"))
         ):
             error = challenge
-        log.warning("event=%s job=%s platform=%s route=%s reason=%s upstream_status=%s http_status=%s elapsed_s=%.2f",
+        detail, extractor, target = extractor_diagnostics(rejected or str(e))
+        error.detail = detail
+        error.extractor = extractor if extractor != "none" else opts["logger"].last_extractor
+        error.target_kind = target
+        error.warning_detail = opts["logger"].last_warning
+        log.warning("event=%s job=%s platform=%s route=%s reason=%s detail=%s extractor=%s "
+                    "target_kind=%s warning_detail=%s upstream_status=%s http_status=%s elapsed_s=%.2f",
                     "download.failed" if download_started else "extract.failed",
-                    job_id.get(), platform, route, error.code, error.upstream_status, error.http_status,
+                    job_id.get(), platform, route, error.code, error.detail, error.extractor,
+                    error.target_kind, error.warning_detail, error.upstream_status, error.http_status,
                     time.monotonic() - started)
         raise error from e
 
