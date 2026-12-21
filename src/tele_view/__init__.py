@@ -31,7 +31,7 @@ from .health import Health
 from .links import PLATFORM_LABELS, PREVIEW_ONLY, classify, expected_media, extract_urls
 from .post import Post
 from .retry import RetryQueue, retryable
-from .media_errors import public_challenge_fallback, public_post_fallback
+from .media_errors import REDDIT_GATE_CODES, public_challenge_fallback, public_post_fallback
 from .translate import Translation, translate
 from .telemetry import job_id
 
@@ -125,6 +125,8 @@ def _error_text(kind: str, error: Exception) -> str:
     # only our own errors carry a message meant for users; anything else gets a generic reason
     if isinstance(error, video.VideoError):
         reason = escape(str(error))
+        if kind == "reddit" and error.code in REDDIT_GATE_CODES:
+            reason += "\nBot sẽ không tự thử lại lỗi truy cập này. Mở link gốc trong Reddit nếu có quyền."
     elif isinstance(error, TelegramNetworkError):
         # a timeout or dropped connection while sending, not Telegram refusing the content
         reason = "Gửi lên Telegram bị quá thời gian hoặc mất kết nối. Thử lại sau."
