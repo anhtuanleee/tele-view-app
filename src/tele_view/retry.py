@@ -41,14 +41,14 @@ class RetryQueue:
                 or len(self.tasks) >= self.limit
                 or sum(k[0] == key[0] for k in self.tasks) >= self.per_chat):
             return False
-        self.tasks[key] = asyncio.create_task(self._run(key, job, platform, error, attempt, finish))
+        self.tasks[key] = asyncio.create_task(self._run(key, job, platform, error.code, attempt, finish))
         return True
 
-    async def _run(self, key, job, platform, error, attempt, finish):
+    async def _run(self, key, job, platform, reason, attempt, finish):
         try:
             for number, delay in enumerate(self.delays, 1):
                 log.info("event=retry.scheduled job=%s platform=%s retry=%d delay_s=%d reason=%s",
-                         job, platform, number, delay, error.code)
+                         job, platform, number, delay, reason)
                 await self.sleep(delay)
                 log.info("event=retry.start job=%s platform=%s retry=%d", job, platform, number)
                 error = await attempt(number)
@@ -56,8 +56,12 @@ class RetryQueue:
                     # A handled post may be text/preview; only upload.complete proves video delivery.
                     log.info("event=retry.handled job=%s platform=%s retry=%d", job, platform, number)
                     return
-                if not retryable(error):
+                if not retryable(error) or number == len(self.delays):
                     break
+                # Do not retain traceback chains or media metadata while
+                # sleeping between attempts. Keep only the controlled reason.
+                reason = error.code
+                del error
             log.warning("event=retry.finished job=%s platform=%s reason=%s retries=%d",
                         job, platform, error.code if isinstance(error, VideoError) else "non_video_error", number)
             await finish(error)
