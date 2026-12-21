@@ -193,3 +193,52 @@ sudo docker ps --filter name=tele-view-app-vpn-getway-xdvsbt --format 'table {{.
 
 Các test offline mô phỏng HTML/link theo định dạng VPN Gate công bố,
 không xác nhận relay hiện đang sống hay đảm bảo HTML không đổi.
+
+## Theo dõi lịch sử VPN và lỗi tải theo job
+
+Không cần service mới hoặc biến môi trường mới. Sau khi cập nhật, deploy lại
+cả VPN Gateway (gateway + manager) và telegram-bot; giữ nguyên các named volume.
+
+### VPN: thời điểm đổi IP và lý do
+
+```bash
+sudo docker logs --timestamps --since 24h tele-view-app-vpn-getway-xdvsbt-vpngate-1 2>&1 | grep -E 'event=(vpn\.ip_observed|vpn\.ip_changed|vpn\.health_changed|config_changed)|TLS Error|Initialization Sequence Completed'
+sudo docker logs --timestamps --since 24h tele-view-app-vpn-getway-xdvsbt-vpn-manager-1 2>&1 | grep -E 'event=(relay_attempt|recovered|rollback_to_previous_verified_config|no_reachable_relay|catalog_failed|no_eligible_relay)'
+```
+
+- `vpn.ip_observed`: IP IPv4 đầu ra do Gluetun ghi nhận; không có IP trước đó
+  hoặc cùng IP với lần ghi nhận trước.
+- `vpn.ip_changed old_ip=... new_ip=...`: IP khác lần quan sát trước.
+- `vpn.health_changed`: trạng thái VPN thay đổi, kèm lý do healthcheck hoặc
+  tiến trình thoát; xem lỗi OpenVPN cùng thời điểm để tìm nguyên nhân sâu hơn.
+- `relay_attempt`: lý do đổi relay, số lần unhealthy, endpoint, nguồn CSV/web,
+  hash cấu hình trước và sau.
+- `recovered`: cấu hình được manager xác nhận healthy, không đảm bảo TikTok
+  có thể cung cấp mọi video.
+
+IP được đọc từ file public-IP Gluetun hiện có, chỉ lúc gateway healthy.
+Không phát sinh request kiểm tra IP mới. Lưu IPv4 gần nhất trong volume
+vpn-health, không lưu video hay nội dung request. Thời điểm log là lúc
+quan sát, không phải chính xác lúc IP đổi; không xác nhận IP của từng request.
+Nếu Gluetun không cập nhật file hoặc không có IPv4 hợp lệ thì sẽ không có
+quan sát mới. Docker timestamps dùng UTC (+7 giờ để ra giờ Việt Nam).
+
+### Video: phân tích theo job ID
+
+```bash
+sudo docker logs --since 24h tele-view-app-telegrambot-l0ohku-bot-1 2>&1 | grep -E 'event=(extract\.failed|download\.failed|job\.failed|upload\.complete)'
+sudo docker logs --since 24h tele-view-app-telegrambot-l0ohku-bot-1 2>&1 | grep 'job=YOUR_JOB_ID'
+```
+
+Ví dụ minh họa (không phải log production): `reason=unsupported
+detail=unsupported_url extractor=generic target_kind=tiktok_homepage
+warning_detail=generic_fallback` nghĩa là extractor generic không hỗ trợ
+trang chủ TikTok mà nó nhận được; đây không phải bằng chứng video gốc không
+được hỗ trợ. `detail=timeout`, `connection_failed`, `proxy_connect_failed`,
+`challenge_failed`, `upstream_status` hoặc `unclassified` giúp phân biệt các
+triệu chứng; không suy diễn mã lỗi thành nguyên nhân chắc chắn.
+`input_kind` phân biệt link TikTok dạng short/video/photo/homepage;
+`target_kind` là dạng URL xuất hiện trong lỗi unsupported, không ghi URL thật.
+Các nhãn là danh sách cố định; không ghi exception gốc, URL, token, cookie hay
+ID tài khoản. Không đổi hành vi tải, giới hạn, failover hay quyền truy cập
+chỉ vì video báo lỗi.
