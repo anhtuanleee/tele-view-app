@@ -30,7 +30,8 @@ from .config import Config, load_config
 from .health import Health
 from .links import PLATFORM_LABELS, PREVIEW_ONLY, classify, expected_media, extract_urls
 from .post import Post
-from .media_errors import public_challenge_fallback, public_post_fallback
+from .retry import RetryQueue, retryable
+from .media_errors import REDDIT_GATE_CODES, public_challenge_fallback, public_post_fallback
 from .translate import Translation, translate
 from .telemetry import job_id
 
@@ -51,12 +52,9 @@ MESSAGE_LIMIT = 4096
 COLLAPSE_CHARS = 200
 COLLAPSE_LINES = 4
 
-# a failed link is tried this many times in all; our own VideoErrors (private, deleted…) are final at once
-ATTEMPTS = 2
-RETRY_DELAY = 5
 # error replies delete themselves after this many seconds so failures don't litter the chat
 ERROR_TTL = 30
-# an upload slower than this per MB is stuck, not slow: give up so a retry can start (the session allows 600s).
+# an upload slower than this per MB is stuck, not slow (the session allows 600s).
 # The clock also covers Telegram processing the video after it arrives, so small files still get a wide floor
 UPLOAD_SECONDS_PER_MB = 10
 MIN_UPLOAD_TIMEOUT = 180
@@ -127,6 +125,8 @@ def _error_text(kind: str, error: Exception) -> str:
     # only our own errors carry a message meant for users; anything else gets a generic reason
     if isinstance(error, video.VideoError):
         reason = escape(str(error))
+        if kind == "reddit" and error.code in REDDIT_GATE_CODES:
+            reason += "\nBot sẽ không tự thử lại lỗi truy cập này. Mở link gốc trong Reddit nếu có quyền."
     elif isinstance(error, TelegramNetworkError):
         # a timeout or dropped connection while sending, not Telegram refusing the content
         reason = "Gửi lên Telegram bị quá thời gian hoặc mất kết nối. Thử lại sau."
@@ -176,6 +176,8 @@ class TeleView:
         self.active = 0
         self._busy_notice_at = 0.0
         self._chat_pending: dict[int, int] = {}
+        self._inflight: set[tuple[int, str]] = set()
+        self.retries = RetryQueue(cfg.max_pending_jobs, cfg.max_per_chat_pending)
         # strong references keep pending error-reply deletions from being garbage collected
         self.cleanups: set[asyncio.Task] = set()
 
@@ -192,7 +194,23 @@ class TeleView:
             "max_concurrent": self.cfg.max_jobs,
             "succeeded": self.succeeded,
             "failed": self.failed,
+            "retry_pending": len(self.retries),
         }
+
+    def _can_admit(self, chat_id: int) -> bool:
+        return (self.processing < self.cfg.max_pending_jobs
+                and self._chat_pending.get(chat_id, 0) < self.cfg.max_per_chat_pending)
+
+    async def _notify_failure(self, message: Message, text: str) -> None:
+        try:
+            reply = await message.reply(text, disable_notification=True)
+        except TelegramAPIError as e:
+            log.warning("event=notice.failed reason=%s", _telegram_error_reason(e))
+            return
+        if len(self.cleanups) < self.cfg.max_pending_jobs * 2:
+            task = asyncio.create_task(_delete_later(reply, ERROR_TTL))
+            self.cleanups.add(task)
+            task.add_done_callback(self.cleanups.discard)
 
     async def handle(self, message: Message) -> None:
         if self.cfg.allowed_chat_ids and message.chat.id not in self.cfg.allowed_chat_ids:
@@ -202,80 +220,110 @@ class TeleView:
             if kind is None:
                 continue
             chat_id = message.chat.id
-            if (self.processing >= self.cfg.max_pending_jobs
-                    or self._chat_pending.get(chat_id, 0) >= self.cfg.max_per_chat_pending):
+            key = (chat_id, url)
+            if key in self._inflight or key in self.retries:
+                # Same chat/link is already running or waiting for recovery.
+                await self._notify_failure(message, "⏳ Link này đang được xử lý hoặc chờ tự thử lại.")
+                continue
+            if not self._can_admit(chat_id):
                 self.rejected += 1
                 now = time.monotonic()
                 if now - self._busy_notice_at > 5:
                     self._busy_notice_at = now
                     await message.reply("Bot đang bận, thử lại sau ít phút.", disable_notification=True)
                 return
-            # Count the job before the first await, then bound all fetching, caching and uploading.
-            self.processing += 1
-            self._chat_pending[chat_id] = self._chat_pending.get(chat_id, 0) + 1
-            status = None
-            token = job_id.set(uuid4().hex[:12])
-            queued_at = time.monotonic()
-            log.info("event=job.queued job=%s platform=%s pending=%d", job_id.get(), kind, self.processing)
+            identifier = uuid4().hex[:12]
+            self._inflight.add(key)
             try:
-                async with self.jobs:
-                    self.active += 1
-                    log.info("event=job.start job=%s platform=%s wait_s=%.2f", job_id.get(), kind,
-                             time.monotonic() - queued_at)
-                    try:
-                        if self.cache.get(url) is None:
-                            status = await message.reply(f"⏳ Đang xử lý {PLATFORM_LABELS[kind]}…", disable_notification=True)
-                        await self.send_with_retry(message, url, kind)
-                        self.succeeded += 1
-                        # A completed handler can also have returned photos or an explicit preview.
-                        # Only upload.complete confirms a video upload.
-                        log.info("event=job.handled job=%s platform=%s elapsed_s=%.2f", job_id.get(), kind,
-                                 time.monotonic() - queued_at)
-                    finally:
-                        self.active -= 1
-            except Exception as e:
-                self.failed += 1
-                if isinstance(e, video.VideoError):
-                    log.warning("event=job.failed job=%s platform=%s reason=%s detail=%s extractor=%s "
-                                "target_kind=%s warning_detail=%s upstream_status=%s http_status=%s elapsed_s=%.2f",
-                                job_id.get(), kind, e.code, e.detail, e.extractor, e.target_kind,
-                                e.warning_detail, e.upstream_status, e.http_status,
-                                time.monotonic() - queued_at)
-                else:
-                    log.warning("event=job.failed job=%s platform=%s reason=%s error_type=%s elapsed_s=%.2f",
-                                job_id.get(), kind, _telegram_error_reason(e), type(e).__name__,
-                                time.monotonic() - queued_at)
-                reply = await message.reply(_error_text(kind, e), disable_notification=True)
-                if len(self.cleanups) < self.cfg.max_pending_jobs * 2:
-                    task = asyncio.create_task(_delete_later(reply, ERROR_TTL))
-                    self.cleanups.add(task)
-                    task.add_done_callback(self.cleanups.discard)
-            finally:
-                self.processing -= 1
-                self._chat_pending[chat_id] -= 1
-                if not self._chat_pending[chat_id]:
-                    del self._chat_pending[chat_id]
-                try:
-                    if status:
-                        with contextlib.suppress(TelegramAPIError):
-                            await status.delete()
-                finally:
-                    job_id.reset(token)
+                error = await self._run_attempt(message, url, kind, identifier, retry_number=0)
+                if error is None:
+                    continue
+                if retryable(error):
+                    # Bind each link/message now; the loop may move to another URL
+                    # before the sleeping task wakes up.
+                    async def attempt(number, m=message, u=url, k=kind, jid=identifier):
+                        return await self._retry_attempt(m, u, k, jid, number)
 
-    async def send_with_retry(self, message: Message, url: str, kind: str) -> None:
-        """send_social, tried again when it fails for a reason that may pass: a timeout, a dropped connection…"""
-        for attempt in range(1, ATTEMPTS + 1):
+                    async def finish(final_error, m=message, k=kind):
+                        await self._notify_failure(m, _error_text(k, final_error)
+                                                   + "\nĐã dừng tự thử lại.")
+
+                    if self.retries.schedule(key, identifier, kind, error, attempt, finish):
+                        await self._notify_failure(message, _error_text(kind, error)
+                                                   + "\n🔄 Bot sẽ tự thử lại sau 5 phút, tối đa 2 lần.")
+                        continue
+                    log.warning("event=retry.skipped job=%s platform=%s reason=queue_full_or_closed",
+                                identifier, kind)
+                await self._notify_failure(message, _error_text(kind, error))
+            finally:
+                self._inflight.discard(key)
+
+    async def _retry_attempt(self, message, url, kind, identifier, number):
+        # A sleeping retry owns no worker slot. Wait at most two minutes to
+        # enter the normal queue; keep foreground traffic and limits intact.
+        if self.cfg.allowed_chat_ids and message.chat.id not in self.cfg.allowed_chat_ids:
+            return video.VideoError("Chat không còn được phép sử dụng bot.", code="chat_not_allowed")
+        for wait in range(5):
+            if self._can_admit(message.chat.id):
+                return await self._run_attempt(message, url, kind, identifier, retry_number=number)
+            if wait < 4:
+                log.info("event=retry.defer job=%s platform=%s retry=%d reason=busy",
+                         identifier, kind, number)
+                await asyncio.sleep(30)
+        return video.VideoError("Bot đang bận, hàng đợi thử lại đã đầy.", code="retry_queue_busy")
+
+    async def _run_attempt(self, message, url: str, kind: str, identifier: str,
+                           retry_number: int) -> Exception | None:
+        # Check/admit happens before the first await, including delayed attempts.
+        chat_id = message.chat.id
+        self.processing += 1
+        self._chat_pending[chat_id] = self._chat_pending.get(chat_id, 0) + 1
+        status = None
+        token = job_id.set(identifier)
+        queued_at = time.monotonic()
+        log.info("event=job.queued job=%s platform=%s pending=%d retry=%d",
+                 identifier, kind, self.processing, retry_number)
+        try:
+            async with self.jobs:
+                self.active += 1
+                log.info("event=job.start job=%s platform=%s wait_s=%.2f retry=%d", identifier, kind,
+                         time.monotonic() - queued_at, retry_number)
+                try:
+                    if retry_number == 0 and self.cache.get(url) is None:
+                        status = await message.reply(f"⏳ Đang xử lý {PLATFORM_LABELS[kind]}…", disable_notification=True)
+                    # TelegramNetworkError during a send may mean Telegram accepted
+                    # the upload but its response was lost. Do not resend blindly.
+                    await self.send_social(message, url, kind)
+                    self.succeeded += 1
+                    log.info("event=job.handled job=%s platform=%s elapsed_s=%.2f retry=%d",
+                             identifier, kind, time.monotonic() - queued_at, retry_number)
+                finally:
+                    self.active -= 1
+            return None
+        except Exception as e:
+            self.failed += 1
+            if isinstance(e, video.VideoError):
+                log.warning("event=job.failed job=%s platform=%s reason=%s detail=%s extractor=%s "
+                            "target_kind=%s warning_detail=%s upstream_status=%s http_status=%s elapsed_s=%.2f retry=%d",
+                            identifier, kind, e.code, e.detail, e.extractor, e.target_kind,
+                            e.warning_detail, e.upstream_status, e.http_status,
+                            time.monotonic() - queued_at, retry_number)
+            else:
+                log.warning("event=job.failed job=%s platform=%s reason=%s error_type=%s elapsed_s=%.2f retry=%d",
+                            identifier, kind, _telegram_error_reason(e), type(e).__name__,
+                            time.monotonic() - queued_at, retry_number)
+            return e
+        finally:
+            self.processing -= 1
+            self._chat_pending[chat_id] -= 1
+            if not self._chat_pending[chat_id]:
+                del self._chat_pending[chat_id]
             try:
-                await self.send_social(message, url, kind)
-                return
-            except video.VideoError:
-                raise
-            except TelegramNetworkError as e:
-                if attempt == ATTEMPTS:
-                    raise
-                log.warning("event=job.retry job=%s platform=%s attempt=%d max_attempts=%d reason=%s",
-                            job_id.get(), kind, attempt, ATTEMPTS, _telegram_error_reason(e))
-                await asyncio.sleep(RETRY_DELAY)
+                if status:
+                    with contextlib.suppress(TelegramAPIError):
+                        await status.delete()
+            finally:
+                job_id.reset(token)
 
     async def send_social(self, message: Message, url: str, kind: str) -> None:
         """A social post: video, photos, text or a mix, whichever it holds."""
@@ -550,10 +598,13 @@ async def run() -> None:
     if health:
         await health.start(cfg.port)
     try:
-        await dp.start_polling(bot, allowed_updates=["message"], tasks_concurrency_limit=cfg.max_pending_jobs + 2)
+        await dp.start_polling(bot, allowed_updates=["message"], tasks_concurrency_limit=cfg.max_pending_jobs + 2,
+                               close_bot_session=False)
     finally:
+        await app.retries.close()
         if health:
             await health.stop()
+        await bot.session.close()
 
 
 def main() -> None:

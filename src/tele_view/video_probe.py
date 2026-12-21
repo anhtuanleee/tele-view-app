@@ -1,4 +1,4 @@
-"""Operator-only diagnostic: download one authorized public Shorts or TikTok video, no Telegram upload."""
+"""Operator-only diagnostic: download one authorized public Shorts, TikTok or Reddit video, no Telegram upload."""
 import argparse
 import json
 import logging
@@ -14,11 +14,11 @@ from .video import VideoError, _probe, download, download_route
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("url", help="A public YouTube Shorts or TikTok URL that you are permitted to download")
+    parser.add_argument("url", help="A public YouTube Shorts, TikTok or Reddit URL that you are permitted to download")
     args = parser.parse_args()
     platform = classify(args.url)
-    if platform not in ("youtube", "tiktok"):
-        parser.error("Requires a YouTube Shorts or TikTok URL")
+    if platform not in ("youtube", "tiktok", "reddit"):
+        parser.error("Requires a YouTube Shorts, TikTok or Reddit URL")
     cfg = load_config()
     started = time.monotonic()
     # No bot token, URLs with query parameters, or cookies in the JSON output.

@@ -2,7 +2,7 @@
 
 **English** | [Tiếng Việt](README.vi.md)
 
-[Architecture & VPN recovery flowcharts (Vietnamese)](docs/ARCHITECTURE.md)
+[Architecture & VPN recovery flowcharts (Vietnamese)](docs/ARCHITECTURE.md) · [Retry and Reddit diagnostics (Vietnamese)](docs/RETRY.md)
 
 A Telegram bot that lets you view social media posts right inside the chat:
 

@@ -33,8 +33,11 @@ RULES = (
      "Nền tảng báo nội dung bị giới hạn độ tuổi. Hãy mở link gốc bằng tài khoản đủ điều kiện.", True, False),
     ("private", ("private video", "video is private", "private account", "account is private",
                  "private post", "post is private", "permission to view", "not authorized to view",
-                 "members-only", "members only", "subscriber-only", "subscribers only"),
+                 "members-only", "members only", "subscriber-only", "subscribers only",
+                 "private subreddit", "reason given: private"),
      "Nội dung riêng tư hoặc cần quyền truy cập.", True, False),
+    ("restricted", ("quarantined subreddit", "reason given: quarantined"),
+     "Subreddit bị hạn chế truy cập. Hãy xem trực tiếp trên Reddit nếu có quyền.", True, False),
     ("geo_restricted", ("not available in your country", "not available in your region",
                         "geo restrict", "geo-restrict", "blocked in your country"),
      "Nền tảng báo giới hạn theo khu vực.", True, False),
@@ -76,8 +79,12 @@ RULES = (
 )
 
 
-def explain_error(error: str) -> VideoError:
+REDDIT_GATE_CODES = frozenset(("reddit_access_denied", "reddit_api_denied", "reddit_auth_required"))
+
+
+def explain_error(error: str, *, platform: str | None = None) -> VideoError:
     lowered = error.lower()
+    reddit = platform == "reddit" or (platform is None and ("[reddit]" in lowered or "reddit api" in lowered))
     # Only extract numeric codes from known error shapes; never log raw
     # exception text, signed URLs, cookies, tokens, or request headers.
     status = re.search(r"\[tiktok\][^\r\n]{0,200}?\bstatus code\s+(\d{5})(?!\d)", lowered)
@@ -97,6 +104,45 @@ def explain_error(error: str) -> VideoError:
                 return VideoError(message, limit=True, code=code, **details)
         return VideoError("Video vượt ngân sách xử lý của VPS.", limit=True, code="limit")
     for code, needles, reason, blocked, no_video in RULES:
+        if reddit and code == "access_denied":
+            # An explicit platform report is stronger evidence than a generic
+            # forbidden status. Access restrictions above still take precedence.
+            if ("your ip address is unable to access the reddit api" in lowered
+                    or "your ip address is blocked from accessing the reddit api" in lowered):
+                return VideoError(
+                    "Reddit báo kết nối hiện tại không được truy cập API. "
+                    "Cần quyền truy cập Reddit hợp lệ; đổi link không giải quyết được.",
+                    blocked=True, code="reddit_api_denied", **details,
+                )
+            if any(marker in lowered for marker in (
+                    "account authentication is required", "authentication is required",
+                    "login required", "must be logged in", "log in to access")):
+                return VideoError(
+                    "Reddit yêu cầu xác thực hợp lệ. Hãy mở bài gốc bằng tài khoản có quyền truy cập.",
+                    blocked=True, code="reddit_auth_required", **details,
+                )
+            if any(n in lowered for n in needles):
+                return VideoError(
+                    "Reddit từ chối truy cập từ máy chủ. "
+                    "Có thể cần xác thực/quyền API; chưa thể kết luận video bị xóa hay IP bị chặn.",
+                    blocked=True, code="reddit_access_denied", **details,
+                )
+        if reddit and code == "login_required" and any(n in lowered for n in needles):
+            return VideoError(
+                "Reddit yêu cầu xác thực hợp lệ. Hãy mở bài gốc bằng tài khoản có quyền truy cập.",
+                blocked=True, code="reddit_auth_required", **details,
+            )
+        # HTTP 5xx is an upstream service failure unless the message also
+        # identifies an access restriction. Do not relabel login/age gates.
+        if code == "unavailable" and details["http_status"] in (500, 502, 503, 504):
+            explicit_gate = any(
+                any(n in lowered for n in markers)
+                for gate, markers, _, denied, _ in RULES
+                if denied and gate != "unavailable"
+            )
+            if not explicit_gate:
+                return VideoError("Nền tảng đang gặp lỗi máy chủ tạm thời. Thử lại sau.",
+                                  code="upstream_temporary", **details)
         # 10231 is observed on region-limited TikTok posts, but it is not
         # a public, authoritative code mapping. Do not assert a definite cause.
         if code == "geo_restricted" and details["upstream_status"] == 10231:
@@ -131,6 +177,14 @@ def url_kind(url: str) -> str:
         host = (parsed.hostname or "").lower().rstrip(".")
         if parsed.scheme not in ("http", "https") or not host:
             return "unknown"
+        if host == "reddit.com" or host.endswith(".reddit.com"):
+            if re.match(r"^/r/[^/]+/comments/[a-z0-9]+(?:/|$)", parsed.path, re.I):
+                return "reddit_post"
+            return "reddit_other"
+        if host == "v.redd.it":
+            return "reddit_video"
+        if host == "redd.it":
+            return "reddit_short"
         if host != "tiktok.com" and not host.endswith(".tiktok.com"):
             return "other_platform"
         path = parsed.path.lower()
