@@ -122,3 +122,20 @@ class ChallengeDispatch(unittest.IsolatedAsyncioTestCase):
             await self.app.send_social(self.message, url, "tiktok")
         self.app.send_video.assert_awaited_once()
         self.app.fetch_post.assert_not_awaited()
+
+    def test_reddit_logger_keeps_specific_restriction(self):
+        logger = video._YdlLogger("reddit")
+        logger.warning("HTTP Error 403")
+        self.assertEqual(logger.challenge.code, "reddit_access_denied")
+        logger.warning("Private subreddit; an approved account is required")
+        logger.warning("HTTP Error 403")
+        self.assertEqual(logger.challenge.code, "private")
+
+    async def test_reddit_403_is_not_a_preview_or_alternate_download(self):
+        url = "https://www.reddit.com/r/Example/comments/abc123/"
+        self.app.send_video.side_effect = explain_error("HTTP Error 403", platform="reddit")
+        with self.assertRaises(video.VideoError):
+            await self.app.send_social(self.message, url, "reddit")
+        self.app.send_video.assert_awaited_once()
+        self.app.fetch_post.assert_not_awaited()
+        self.app.send_public_preview.assert_not_awaited()
