@@ -173,7 +173,7 @@ class ManagerTests(unittest.TestCase):
         self.assertEqual(self.state["last_catalog"], self.now)
 
     def test_tcp_probe_bounded_and_udp_not_probed(self):
-        options = [(f"8.8.8.{i}:1194/tcp", b"config") for i in range(1, 6)]
+        options = [(f"8.8.8.{i}:1194/tcp", b"config") for i in range(1, 21)]
         with patch.object(cm, "tcp_reachable", return_value=False) as probe:
             self.assertIsNone(cm.choose_reachable(options, self.state, self.now))
             self.assertEqual(probe.call_count, cm.MAX_TCP_PROBES)
@@ -182,6 +182,15 @@ class ManagerTests(unittest.TestCase):
                                                  self.state, self.now),
                              ("8.8.8.8:1194/udp", b"udp"))
             probe.assert_not_called()
+
+    def test_fourth_tcp_relay_is_used_when_first_three_are_unreachable(self):
+        options = [(f"8.8.8.{i}:1194/tcp", f"config-{i}".encode())
+                   for i in range(1, 5)]
+        with patch.object(cm, "tcp_reachable", side_effect=[False, False, False, True]) as probe:
+            chosen = cm.choose_reachable(options, self.state, self.now)
+        self.assertEqual(chosen, options[3])
+        self.assertEqual(probe.call_count, 4)
+        self.assertEqual(set(self.state["probe_failures"]), {ep for ep, _ in options[:3]})
 
     def test_probe_rejects_private_ipv4_and_handles_socket_error(self):
         with patch.object(cm.socket, "create_connection", side_effect=OSError(113, "No route")) as connect:
@@ -234,7 +243,7 @@ class ManagerTests(unittest.TestCase):
         with patch.object(cm, "candidates", return_value=options), patch.object(
                 cm, "tcp_reachable", return_value=False) as probe:
             cm.tick("VN", self.state, self.now)
-        self.assertEqual(probe.call_count, cm.MAX_TCP_PROBES)
+        self.assertEqual(probe.call_count, len(options) + 2)
         self.assertTrue({ep for ep, _ in options}.issubset(self.web.call_args.args[1]))
 
     def test_web_does_not_switch_if_health_recovers(self):
