@@ -149,6 +149,16 @@ không còn SG hoặc kiểm tra thất bại, bot báo route chưa sẵn sàng.
 GeoIP không đảm bảo Reddit cho phép truy cập: 403, login, private và các giới
 hạn nền tảng vẫn được tôn trọng. Phương án này không đổi gateway VN.
 
+### Khi Reddit từ chối tải (không dùng API)
+
+Bot vẫn sử dụng yt-dlp cho nội dung nền tảng cho phép. Lỗi xác thực/403,
+giới hạn và nội dung riêng tư không kích hoạt extractor thay thế hay đổi IP.
+Với permalink Reddit hợp lệ, reply lỗi giữ lại link bài gốc và nói rõ chưa
+tải media; không tính là upload thành công. Preview link Telegram chỉ được
+cho phép khi lỗi media kỹ thuật không phải lỗi truy cập/giới hạn. Không
+đảm bảo Telegram hiển thị preview. Các query nhạy cảm hoặc link không rõ
+dạng không được gửi lại. Link gốc giúp người có quyền tự xem bài Reddit.
+
 ## 5. Kiểm tra
 
 Các lệnh dưới đây chạy trên VPS, giả sử vẫn dùng tên container bot hiện tại.
