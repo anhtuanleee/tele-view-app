@@ -11,7 +11,7 @@ from urllib.parse import urlparse
 
 import yt_dlp
 
-from .config import Config, platform_proxy
+from .config import Config, platform_proxy, country_route_required
 from .links import classify, is_youtube, normalize_url
 from .limits import reject_info
 from .media_errors import (VideoError, REDDIT_GATE_CODES, explain_error as _explain,
@@ -94,6 +94,8 @@ class _YdlLogger:
 def download_route(cfg: Config, url: str, platform: str | None = None) -> str:
     if platform_proxy(cfg, platform or classify(url)):
         return "vpn"
+    if country_route_required(cfg, platform or classify(url)):
+        return "direct_sg"
     if cfg.youtube_proxy and is_youtube(url):
         return "youtube_proxy"
     return "direct"
@@ -140,6 +142,9 @@ def _ydl_opts(cfg: Config, workdir: Path, url: str, platform: str | None = None)
             opts["cookiesfrombrowser"] = (cfg.cookies_from_browser,)
         if route == "youtube_proxy":
             opts["proxy"] = cfg.youtube_proxy
+        elif route == "direct_sg":
+            # yt-dlp uses an empty proxy string to explicitly disable inherited proxies.
+            opts["proxy"] = ""
     if is_youtube(url):
         pot_url = cfg.pot_provider_url or "http://127.0.0.1:4416"
         opts.setdefault("extractor_args", {})["youtubepot-bgutilhttp"] = {
