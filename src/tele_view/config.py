@@ -42,6 +42,7 @@ class Config:
     tiktok_proxy: str | None = None
     tiktok_proxy_chat_ids: frozenset[int] = frozenset()
     reddit_proxy: str | None = None
+    reddit_direct_sg_enabled: bool = False
     proxy_timeout_seconds: int = 15
     media_job_timeout_seconds: int = 1800  # full isolated download + processing deadline
 
@@ -68,6 +69,22 @@ def env_int(name: str, default: int, minimum: int, maximum: int) -> int:
 
 def platform_proxy(cfg: Config, kind: str | None) -> str | None:
     return getattr(cfg, f"{kind}_proxy", None) if kind in ("reddit", "tiktok") else None
+
+
+def country_route_required(cfg: Config, kind: str | None) -> bool:
+    return bool(platform_proxy(cfg, kind) or (
+        kind == "reddit" and getattr(cfg, "reddit_direct_sg_enabled", False)
+    ))
+
+
+def _reddit_direct_sg_enabled(reddit_proxy: str | None) -> bool:
+    value = os.getenv("REDDIT_DIRECT_SG_ENABLED", "false").strip().lower()
+    if value not in ("true", "false", "1", "0"):
+        raise SystemExit("REDDIT_DIRECT_SG_ENABLED phải là true/false hoặc 1/0")
+    enabled = value in ("true", "1")
+    if enabled and reddit_proxy:
+        raise SystemExit("Chỉ bật một trong REDDIT_DIRECT_SG_ENABLED và REDDIT_PROXY_ENABLED")
+    return enabled
 
 
 def _platform_proxy(platform: str) -> str | None:
@@ -121,6 +138,7 @@ def load_config() -> Config:
     if youtube_proxy == "warp":
         raise SystemExit("YOUTUBE_PROXY=warp chỉ chạy trong Docker; chạy ngoài Docker thì đặt địa chỉ proxy, vd socks5h://127.0.0.1:40000")
 
+    reddit_proxy = _platform_proxy("reddit")
     return Config(
         bot_token=token,
         bot_api_url=os.getenv("BOT_API_URL") or None,
@@ -144,7 +162,8 @@ def load_config() -> Config:
         max_album_videos=env_int("MAX_ALBUM_VIDEOS", 2, 1, 10),
         youtube_shorts_preview=bool(env_int("YOUTUBE_SHORTS_PREVIEW", 0, 0, 1)),
         tiktok_proxy=_platform_proxy("tiktok"),
-        reddit_proxy=_platform_proxy("reddit"),
+        reddit_proxy=reddit_proxy,
+        reddit_direct_sg_enabled=_reddit_direct_sg_enabled(reddit_proxy),
         tiktok_proxy_chat_ids=_proxy_chats(),
         proxy_timeout_seconds=env_int("PROXY_TIMEOUT_SECONDS", 15, 5, 60),
         media_job_timeout_seconds=env_int("MEDIA_JOB_TIMEOUT_SECONDS", 1800, 60, 7200),
