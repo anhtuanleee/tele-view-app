@@ -41,6 +41,17 @@ cấu hình VPN đã có. Nếu đã cài timer systemd ở bản cũ, disable v
 cũ hoàn thành trước khi chuyển (không cần thao tác nếu chưa cài):
 `sudo systemctl disable --now teleview-vpn-manager.timer`.
 
+### Khởi tạo gateway SG
+
+Compose SG (`compose.vpn-gate.sg.yml`) đặt `VPN_MANAGER_AUTO_BOOTSTRAP=true`
+và country SG. Không cần bind mount file seed host. Volume hiện có được giữ
+nguyên; volume mới chỉ nhận cấu hình từ catalog đúng country, qua bộ lọc và
+sàng lọc TCP như recovery. Khi chưa có relay phù hợp, supervisor chờ config
+(không mở proxy), manager thử lại sau cooldown. Nếu tắt manager khi volume
+SG trống thì gateway tiếp tục chờ. Chỉ bật Reddit proxy sau khi xác nhận
+gateway healthy và IP ở Singapore; không đảm bảo catalog luôn có relay SG.
+Gateway VN vẫn dùng seed host như trên.
+
 ## Kiến trúc
 
 ```text
@@ -116,6 +127,9 @@ manager tiếp tục chính sách failover thông thường; không bỏ xác mi
 |---|---|
 | seed_initialized | Đã copy seed vào volume, chỉ một lần |
 | manager_ready | Manager đã chạy |
+| bootstrap_waiting_for_catalog | SG volume trống, đang chờ cấu hình |
+| bootstrap_no_relay | Chưa tìm được relay SG phù hợp, sẽ thử lại |
+| bootstrap_candidate | Đã ghi candidate ban đầu, chờ xác nhận healthy |
 | wait | Chờ đủ lỗi hoặc cooldown |
 | relay_attempt | Đã ghi cấu hình mới; gateway sẽ tự restart |
 | recovered | Marker healthy đúng hash config |
@@ -135,7 +149,7 @@ Dokploy có thể hiển thị gateway unhealthy vài phút trong quá trình th
 Manager không tự kết luận video tải được chỉ vì VPN healthy.
 
 Muốn tạm dừng tự thay config: Environment `VPN_MANAGER_ENABLED=false`,
-Save/Deploy. Manager vẫn seed nếu volume trống; gateway giữ config hiện tại.
+Save/Deploy. Manager VN vẫn seed nếu volume trống; SG chờ nếu chưa có config. Gateway giữ config hiện tại.
 Nếu cần quay về gateway trước đây: đổi Compose Path sang
 `./compose.vpn-gate.manual.yml`, Save/Deploy **cùng app**. Cấu hình host cũ
 không bị sửa và bản manual đọc lại file đó; kiểm tra file này vẫn phù hợp.

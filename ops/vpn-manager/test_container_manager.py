@@ -44,6 +44,85 @@ class ManagerTests(unittest.TestCase):
         self.status.write_text(f"{status} {hash_ or digest(self.config.read_bytes())} "
                                f"{self.now if ts is None else ts}\n")
 
+    def empty_volume(self):
+        self.config.unlink()
+        self.seed.unlink()
+        (cm.STATE / "original.ovpn").unlink()
+
+    def test_auto_bootstrap_empty_volume_and_verify(self):
+        self.empty_volume()
+        self.assertFalse(cm.bootstrap(auto=True))
+        self.assertFalse(self.config.exists())
+        self.fetch.return_value = catalog("SG")
+        self.assertTrue(cm.bootstrap_catalog("SG", self.state, self.now))
+        _, expected = sanitize(RAW, "8.8.8.8")
+        self.assertEqual(self.config.read_bytes(), expected)
+        self.assertEqual(self.state["pending"], digest(expected))
+        self.assertEqual(self.state["pending_country"], "SG")
+        self.assertEqual(self.state["good"], "")
+        self.assertFalse((cm.STATE / "original.ovpn").exists())
+        self.marker("healthy")
+        cm.tick("SG", self.state, self.now)
+        self.assertEqual(self.state["good"], digest(expected))
+        self.assertEqual(self.state["good_country"], "SG")
+        self.assertTrue(cm.bootstrap(auto=True))
+        self.assertTrue(cm.bootstrap_catalog("SG", self.state, self.now))
+        self.fetch.assert_called_once()
+
+    def test_auto_bootstrap_wrong_country_waits_and_retries(self):
+        self.empty_volume()
+        self.assertFalse(cm.bootstrap(auto=True))
+        self.fetch.return_value = catalog("VN")
+        self.assertFalse(cm.bootstrap_catalog("SG", self.state, self.now))
+        self.assertFalse(self.config.exists())
+        self.assertFalse(cm.bootstrap_catalog("SG", self.state, self.now + 30))
+        self.fetch.assert_called_once()
+        self.fetch.return_value = catalog("SG")
+        self.assertTrue(cm.bootstrap_catalog("SG", self.state, self.now + cm.CATALOG_INTERVAL))
+        self.assertEqual(self.fetch.call_count, 2)
+        self.assertEqual(self.state["pending_country"], "SG")
+
+    def test_auto_bootstrap_official_web_fallback(self):
+        self.empty_volume()
+        self.fetch.side_effect = OSError("catalog unavailable")
+        self.web.return_value = [sanitize(RAW, "8.8.8.8")]
+        self.assertTrue(cm.bootstrap_catalog("SG", self.state, self.now))
+        self.assertEqual(self.web.call_args.args[0], "SG")
+        self.assertEqual(self.state["pending_country"], "SG")
+
+    def test_auto_bootstrap_rejects_unreachable_tcp(self):
+        self.empty_volume()
+        tcp = RAW.replace(b"proto udp", b"proto tcp")
+        self.fetch.return_value = catalog("SG", raw=tcp)
+        with patch.object(cm, "tcp_reachable", return_value=False):
+            self.assertFalse(cm.bootstrap_catalog("SG", self.state, self.now))
+        self.assertFalse(self.config.exists())
+        self.assertTrue(self.state["probe_failures"])
+
+    def test_auto_bootstrap_preserves_existing_config(self):
+        data = self.config.read_bytes()
+        self.seed.unlink()
+        self.assertTrue(cm.bootstrap(auto=True))
+        self.assertTrue(cm.bootstrap_catalog("SG", self.state, self.now))
+        self.assertEqual(self.config.read_bytes(), data)
+        self.fetch.assert_not_called()
+
+    def test_manual_bootstrap_still_requires_seed(self):
+        self.empty_volume()
+        with self.assertRaises(FileNotFoundError):
+            cm.bootstrap()
+
+    def test_auto_bootstrap_preserves_config_created_during_lookup(self):
+        data = self.config.read_bytes()
+        self.empty_volume()
+        def create_config():
+            self.config.write_bytes(data)
+            return catalog("SG")
+        self.fetch.side_effect = create_config
+        self.assertTrue(cm.bootstrap_catalog("SG", self.state, self.now))
+        self.assertEqual(self.config.read_bytes(), data)
+        self.assertEqual(self.state["pending"], "")
+
     def test_migrate_incompatible_pending_proto(self):
         for alias, normalized in ((b"tcp4-client", b"tcp"), (b"udp4", b"udp")):
             with self.subTest(alias=alias):

@@ -67,11 +67,12 @@ def main():
     assert sg_gateway["networks"]["proxy"]["aliases"] == ["vpngate-sg"]
     assert not sg_gateway.get("ports") and sg_gateway["environment"]["FIREWALL"] == "on"
     assert sg_manager["environment"]["VPN_MANAGER_COUNTRY"] == "SG"
+    assert sg_manager["environment"]["VPN_MANAGER_AUTO_BOOTSTRAP"] == "true"
     assert set(sg_manager["networks"]) == {"manager-egress"}
     assert set(sg["volumes"]) == {"vpn-sg-config", "vpn-sg-health", "vpn-sg-state"}
     sg_mounts = {v["target"]: v for v in sg_manager["volumes"]}
-    assert sg_mounts["/seed/custom.ovpn"]["source"] == "/etc/teleview/vpngate-sg/custom.ovpn"
-    assert sg_mounts["/seed/custom.ovpn"]["read_only"]
+    assert set(sg_mounts) == {"/managed-config", "/managed-health", "/manager-state"}
+    assert all(v["type"] == "volume" for v in sg_mounts.values())
     assert sg_mounts["/managed-config"]["source"] == "vpn-sg-config"
     assert sg_mounts["/managed-health"]["source"] == "vpn-sg-health"
     assert sg_mounts["/manager-state"]["source"] == "vpn-sg-state"

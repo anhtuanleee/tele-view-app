@@ -63,14 +63,9 @@ services:
     environment:
       VPN_MANAGER_ENABLED: "${VPN_MANAGER_ENABLED:-true}"
       VPN_MANAGER_COUNTRY: "SG"
+      VPN_MANAGER_AUTO_BOOTSTRAP: "true"
       VPN_MANAGER_WEB_FALLBACK: "${VPN_MANAGER_WEB_FALLBACK:-true}"
     volumes:
-      - type: bind
-        source: /etc/teleview/vpngate-sg/custom.ovpn
-        target: /seed/custom.ovpn
-        read_only: true
-        bind:
-          create_host_path: false
       - type: volume
         source: vpn-sg-config
         target: /managed-config
