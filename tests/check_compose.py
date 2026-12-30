@@ -23,7 +23,7 @@ def main():
     assert vpn["networks"]["proxy"]["name"] == "teleview-proxy"
     assert bot["networks"]["default"]["gw_priority"] == 1
     assert "proxy" in bot["networks"] and "proxy" not in base["services"]["bot"]["networks"]
-    for key in ("TIKTOK_PROXY_ENABLED", "TIKTOK_PROXY", "TIKTOK_PROXY_CHAT_IDS", "REDDIT_PROXY_ENABLED", "REDDIT_PROXY", "PROXY_TIMEOUT_SECONDS"):
+    for key in ("TIKTOK_PROXY_ENABLED", "TIKTOK_PROXY", "TIKTOK_PROXY_CHAT_IDS", "REDDIT_PROXY_ENABLED", "REDDIT_PROXY", "REDDIT_DIRECT_SG_ENABLED", "PROXY_TIMEOUT_SECONDS"):
         bot["environment"].pop(key)
     bot.pop("networks")
     base["services"]["bot"].pop("networks")
