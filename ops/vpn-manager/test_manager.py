@@ -72,6 +72,15 @@ class ParserTests(unittest.TestCase):
             with self.subTest(ip=ip), self.assertRaises(ValueError):
                 m.sanitize(raw, ip)
 
+    def test_catalog_summary_distinguishes_empty_country_and_invalid(self):
+        with self.assertLogs(m.log, level="INFO") as logs:
+            m.candidates(catalog("JP"), "VN", set())
+            m.candidates(catalog(raw=RAW + b"up /bin/sh\n"), "VN", set())
+            m.candidates(catalog(), "VN", {IP})
+        self.assertIn("matching=0 invalid=0 excluded=0 valid=0", logs.output[0])
+        self.assertIn("matching=1 invalid=1 excluded=0 valid=0", logs.output[1])
+        self.assertIn("matching=1 invalid=0 excluded=1 valid=0", logs.output[2])
+
     def test_catalog_country_and_exclusion(self):
         self.assertEqual(len(m.candidates(catalog(), "VN", set())), 1)
         self.assertEqual(m.candidates(catalog("JP"), "VN", set()), [])

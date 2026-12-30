@@ -185,19 +185,28 @@ def candidates(raw, country, excluded_ips):
     if not required.issubset(records.fieldnames or []):
         raise ValueError("catalog schema")
     eligible = []
+    total = matching = invalid = excluded = 0
     for row in records:
+        if row.get("IP") == "*":
+            continue
+        total += 1
         if row.get("CountryShort") != country:
             continue
+        matching += 1
         try:
             ip = public_ip(row["IP"])
             if ip in excluded_ips:
+                excluded += 1
                 continue
             score, uptime = int(row["Score"]), int(row["Uptime"])
             raw_config = base64.b64decode(row["OpenVPN_ConfigData_Base64"], validate=True)
             endpoint, config = sanitize(raw_config, ip)
             eligible.append((score, uptime, endpoint, config))
         except (ValueError, TypeError, KeyError, UnicodeError):
+            invalid += 1
             continue
+    log.info("event=catalog_csv_summary country=%s total=%s matching=%s invalid=%s excluded=%s valid=%s",
+             country, total, matching, invalid, excluded, len(eligible))
     eligible.sort(key=lambda x: (x[0], x[1]), reverse=True)
     return [(endpoint, config) for _, _, endpoint, config in eligible]
 

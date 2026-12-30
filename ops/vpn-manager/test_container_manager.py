@@ -277,22 +277,110 @@ class ManagerTests(unittest.TestCase):
         cm.tick("VN", self.state, self.now)
         self.assertEqual(self.config.read_bytes(), raw)
 
-    def test_rollback_verified_same_country_once(self):
+    def test_no_blind_rollback_when_candidate_unhealthy(self):
         self.marker("unhealthy")
         current = self.config.read_bytes()
         previous = b"previous verified fixture"
         (cm.STATE / "last-good.ovpn").write_bytes(previous)
-        self.state.update(failures=2, last_attempt=self.now - 200, last_catalog=self.now - 60,
+        self.state.update(failures=2, last_attempt=self.now - 200,
                           pending=digest(current), pending_kind="candidate",
                           pending_since=self.now - 200, pending_country="VN",
-                          good=digest(previous), good_country="JP")
+                          good=digest(previous), good_country="VN")
+        self.fetch.return_value = catalog("JP")
         cm.tick("VN", self.state, self.now)
         self.assertEqual(self.config.read_bytes(), current)
-        self.state["good_country"] = "VN"
+        self.assertEqual((cm.STATE / "last-good.ovpn").read_bytes(), previous)
+        self.fetch.assert_called_once()
+
+    def test_candidate_grace_before_next_switch(self):
+        self.marker("unhealthy")
+        current = self.config.read_bytes()
+        self.state.update(failures=2, last_attempt=self.now - cm.COOLDOWN,
+                          pending=digest(current), pending_kind="candidate",
+                          pending_since=self.now - cm.PENDING_GRACE + 1,
+                          pending_country="VN")
         cm.tick("VN", self.state, self.now)
-        self.assertEqual(self.config.read_bytes(), previous)
-        self.assertEqual(self.state["pending_kind"], "rollback")
         self.fetch.assert_not_called()
+        self.assertEqual(self.config.read_bytes(), current)
+        now = self.now + 1
+        self.marker("unhealthy", now)
+        with patch.object(cm.time, "time", return_value=now):
+            cm.tick("VN", self.state, now)
+        self.fetch.assert_called_once()
+        self.assertNotEqual(self.config.read_bytes(), current)
+
+    def test_failed_active_cooldown_refreshed_after_long_uptime(self):
+        old_ep, old = sanitize(RAW, "8.8.8.8")
+        self.config.write_bytes(old)
+        self.marker("unhealthy")
+        self.state.update(failures=2, good=digest(old), good_country="VN",
+                          recent={old_ep: self.now - cm.RETRY_ENDPOINT - 1})
+        new_ep, new = sanitize(RAW.replace(b"8.8.8.8", b"9.9.9.9"), "9.9.9.9")
+        with patch.object(cm, "candidates", return_value=[(new_ep, new)]):
+            cm.tick("VN", self.state, self.now)
+        self.assertEqual(self.state["recent"][old_ep], self.now)
+        now = self.now + cm.PENDING_GRACE + 1
+        self.marker("unhealthy", now)
+        self.state["failures"] = 2
+        with patch.object(cm, "candidates", return_value=[(old_ep, old)]), patch.object(
+                cm.time, "time", return_value=now):
+            cm.tick("VN", self.state, now)
+        self.assertEqual(self.config.read_bytes(), new)
+
+    def test_csv_cache_recovers_when_catalog_becomes_empty(self):
+        ep, cfg = sanitize(RAW, "8.8.8.8")
+        alternate = sanitize(RAW.replace(b"8.8.8.8", b"9.9.9.9"), "9.9.9.9")
+        self.marker("unhealthy")
+        self.state["failures"] = 2
+        with patch.object(cm, "candidates", return_value=[(ep, cfg), alternate]):
+            cm.tick("VN", self.state, self.now)
+        self.assertEqual(self.config.read_bytes(), cfg)
+        self.assertEqual(len(cm.read_cache("VN", self.now)), 2)
+        self.assertEqual((cm.STATE / "catalog-cache.json").stat().st_mode & 0o777, 0o600)
+        now = self.now + cm.PENDING_GRACE + 1
+        self.marker("unhealthy", now)
+        self.state["failures"] = 2
+        self.fetch.return_value = catalog("JP")
+        with self.assertLogs(cm.log, level="INFO") as logs, patch.object(
+                cm.time, "time", return_value=now):
+            cm.tick("VN", self.state, now)
+        self.assertEqual(self.config.read_bytes(), alternate[1])
+        self.assertTrue(any("event=relay_attempt" in line and "source=cache" in line
+                            for line in logs.output))
+
+    def test_cache_expiry_country_and_unsafe_content(self):
+        ep, cfg = sanitize(RAW, "8.8.8.8")
+        cm.update_cache("VN", self.now, [(ep, cfg)], {})
+        self.assertEqual(cm.read_cache("JP", self.now), {})
+        self.assertEqual(cm.read_cache("VN", self.now + cm.CACHE_TTL), {})
+        cm.update_cache("VN", self.now, [(ep, cfg + b"up /bin/sh\n")], {})
+        self.assertEqual(cm.read_cache("VN", self.now), {})
+        (cm.STATE / "catalog-cache.json").write_text("broken")
+        self.assertEqual(cm.read_cache("VN", self.now), {})
+
+    def test_cache_bounded_and_preserves_old_timestamp(self):
+        fresh = [sanitize(RAW.replace(b"8.8.8.8", f"8.8.8.{i}".encode()), f"8.8.8.{i}")
+                 for i in range(1, 22)]
+        cm.update_cache("VN", self.now, fresh, {})
+        cached = cm.read_cache("VN", self.now)
+        self.assertEqual(len(cached), cm.MAX_CACHED_RELAYS)
+        cm.update_cache("VN", self.now + 10, [fresh[1]], cached)
+        updated = cm.read_cache("VN", self.now + 10)
+        self.assertEqual(updated[fresh[0][0]][0], self.now)
+        self.assertEqual(updated[fresh[1][0]][0], self.now + 10)
+
+    def test_cache_not_used_if_gateway_recovers(self):
+        ep, cfg = sanitize(RAW, "8.8.8.8")
+        cm.update_cache("VN", self.now, [(ep, cfg)], {})
+        self.state["failures"] = 2
+        self.marker("unhealthy")
+        original = self.config.read_bytes()
+        def fetch():
+            self.marker("healthy")
+            return catalog("JP")
+        self.fetch.side_effect = fetch
+        cm.tick("VN", self.state, self.now)
+        self.assertEqual(self.config.read_bytes(), original)
 
 
 class GatewayScriptTests(unittest.TestCase):

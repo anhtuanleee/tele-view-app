@@ -77,12 +77,14 @@ def published_endpoints(raw, country):
     parser.feed(raw.decode("utf-8"))
     parser.close()
     result = {}
+    matching = 0
     for row in parser.rows:
         cells = row["cells"]
         if len(cells) < 2 or " ".join(cells[0].lower().split()) not in {
             "vietnam", "viet nam", "việt nam"
         }:
             continue
+        matching += 1
         addresses = set(re.findall(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])", cells[1]))
         for href in row["links"]:
             try:
@@ -117,6 +119,8 @@ def published_endpoints(raw, country):
                                       f"&/vpngate_{ip}_{proto}_{port}.ovpn")
             except (KeyError, ValueError):
                 continue
+    log.info("event=catalog_web_summary country=%s linked_rows=%s matching=%s published=%s",
+             country, len(parser.rows), matching, len(result))
     return list(result.items())
 
 

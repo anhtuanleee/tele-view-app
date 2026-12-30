@@ -13,6 +13,13 @@ def html(*rows):
     return ("<html><table>" + "".join(rows) + "</table></html>").encode()
 
 class WebCatalogTests(unittest.TestCase):
+    def test_summary_distinguishes_country_and_unrecognized_endpoints(self):
+        with self.assertLogs(web.log, level="INFO") as logs:
+            web.published_endpoints(html(row("Japan")), "VN")
+            web.published_endpoints(html(row(ip="10.0.0.1")), "VN")
+        self.assertIn("linked_rows=1 matching=0 published=0", logs.output[0])
+        self.assertIn("linked_rows=1 matching=1 published=0", logs.output[1])
+
     def test_only_vietnam_public_and_matching_address(self):
         data = html(row(), row("Japan", "9.9.9.9"), row(ip="10.0.0.1"),
                     row(ip="9.9.9.9", displayed="1.1.1.1"))
