@@ -130,6 +130,25 @@ cho TikTok. Reddit không dùng danh sách giới hạn chat riêng của TikTok
 vẫn dùng route direct. Timeout là socket timeout cho request, không phải tổng
 thời gian tải video. Deadline riêng MEDIA_JOB_TIMEOUT_SECONDS (mặc định 1800 giây) áp dụng cho mỗi video tải và xử lý trong bot. Save rồi Deploy.
 
+### Phương án SG trực tiếp cho VPS đã ở Singapore
+
+Nếu phép kiểm tra trực tiếp từ container bot trả `loc=SG`, không cần relay
+VPN Gate SG. Chọn rõ route này thay vì bật proxy SG:
+
+```dotenv
+REDDIT_PROXY_ENABLED=false
+REDDIT_DIRECT_SG_ENABLED=true
+TIKTOK_PROXY_ENABLED=true
+TIKTOK_PROXY=http://vpngate:8888
+```
+
+Không bật đồng thời hai chế độ Reddit. Bot xác minh GeoIP trực tiếp SG trước
+khi lấy bài Reddit, không dùng proxy môi trường cho yt-dlp, tải ảnh từ bot
+thay vì gửi URL cho Telegram. Không tự fallback sang quốc gia khác. Nếu IP
+không còn SG hoặc kiểm tra thất bại, bot báo route chưa sẵn sàng. Kiểm tra
+GeoIP không đảm bảo Reddit cho phép truy cập: 403, login, private và các giới
+hạn nền tảng vẫn được tôn trọng. Phương án này không đổi gateway VN.
+
 ## 5. Kiểm tra
 
 Các lệnh dưới đây chạy trên VPS, giả sử vẫn dùng tên container bot hiện tại.
