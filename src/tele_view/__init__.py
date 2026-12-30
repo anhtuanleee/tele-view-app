@@ -29,7 +29,7 @@ from .cache import Cache
 from .config import Config, load_config, platform_proxy, country_route_required
 from .gateway_route import verify_gateway, download_photo
 from .health import Health
-from .links import PLATFORM_LABELS, PREVIEW_ONLY, classify, expected_media, extract_urls
+from .links import PLATFORM_LABELS, PREVIEW_ONLY, classify, expected_media, extract_urls, reddit_share_link
 from .post import Post
 from .retry import RetryQueue, retryable
 from .media_errors import REDDIT_GATE_CODES, public_challenge_fallback, public_post_fallback
@@ -230,6 +230,31 @@ class TeleView:
             self.cleanups.add(task)
             task.add_done_callback(self.cleanups.discard)
 
+    async def _report_failure(self, message: Message, url: str, kind: str, error: Exception,
+                              *, final_retry: bool = False, identifier: str = "-") -> None:
+        text = _error_text(kind, error)
+        if final_retry:
+            text += "\nĐã dừng tự thử lại."
+        # A source link is not a successful upload. Allow the normal Telegram
+        # preview only for non-restricted technical media failures, never for
+        # Reddit authentication, permission, rate limit or resource-limit errors.
+        if kind == "reddit" and isinstance(error, video.VideoError):
+            link = reddit_share_link(url)
+            technical = not (error.blocked or error.limit) and (
+                error.no_video or error.code in ("no_formats", "format_unavailable", "parse_failure",
+                                                   "missing_download", "extractor", "unsupported"))
+            if link and (error.blocked or technical):
+                text += f'\n<a href="{escape(link)}">Mở bài Reddit gốc</a> (chưa tải được media).'
+                try:
+                    await message.reply(text, disable_notification=True,
+                                        link_preview_options=LinkPreviewOptions(is_disabled=not technical))
+                    log.info("event=reddit.link_only job=%s reason=%s preview_allowed=%s",
+                             identifier, error.code, technical)
+                except TelegramAPIError as exc:
+                    log.warning("event=notice.failed reason=%s", _telegram_error_reason(exc))
+                return
+        await self._notify_failure(message, text)
+
     async def handle(self, message: Message) -> None:
         if self.cfg.allowed_chat_ids and message.chat.id not in self.cfg.allowed_chat_ids:
             return
@@ -262,9 +287,8 @@ class TeleView:
                     async def attempt(number, m=message, u=url, k=kind, jid=identifier):
                         return await self._retry_attempt(m, u, k, jid, number)
 
-                    async def finish(final_error, m=message, k=kind):
-                        await self._notify_failure(m, _error_text(k, final_error)
-                                                   + "\nĐã dừng tự thử lại.")
+                    async def finish(final_error, m=message, u=url, k=kind, jid=identifier):
+                        await self._report_failure(m, u, k, final_error, final_retry=True, identifier=jid)
 
                     if self.retries.schedule(key, identifier, kind, error, attempt, finish):
                         await self._notify_failure(message, _error_text(kind, error)
@@ -272,7 +296,7 @@ class TeleView:
                         continue
                     log.warning("event=retry.skipped job=%s platform=%s reason=queue_full_or_closed",
                                 identifier, kind)
-                await self._notify_failure(message, _error_text(kind, error))
+                await self._report_failure(message, url, kind, error, identifier=identifier)
             finally:
                 self._inflight.discard(key)
 
