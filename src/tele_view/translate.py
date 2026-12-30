@@ -1,7 +1,10 @@
+import json
 import logging
 from dataclasses import dataclass
 
 import httpx
+
+from .safe_http import MAX_JSON, request_bytes
 
 log = logging.getLogger(__name__)
 
@@ -30,15 +33,20 @@ async def translate(text: str, target: str) -> Translation | None:
         return None
     params = {"client": "gtx", "sl": "auto", "tl": target, "dt": "t"}
     try:
-        async with httpx.AsyncClient(timeout=10) as client:
-            # POST: long captions don't fit in a URL
-            resp = await client.post(API, params=params, data={"q": text[:MAX_CHARS]})
-            resp.raise_for_status()
-            data = resp.json()
-        translated = "".join(part[0] for part in data[0] if part and part[0]).strip()
-        source = data[2]
-    except (httpx.HTTPError, ValueError, LookupError, TypeError) as e:
-        log.info("translation failed: %s", e)
+        async with httpx.AsyncClient(timeout=10, follow_redirects=False, trust_env=False) as client:
+            result = await request_bytes(client, str(httpx.URL(API, params=params)),
+                                         ("translate.googleapis.com",), method="POST",
+                                         data={"q": text[:MAX_CHARS]}, max_bytes=MAX_JSON, timeout=12, redirects=0)
+        if result is None:
+            return None
+        data = json.loads(result[1])
+        if not isinstance(data, list) or len(data) < 3 or not isinstance(data[0], list) or not isinstance(data[2], str):
+            return None
+        translated = "".join(part[0] for part in data[0]
+                             if isinstance(part, list) and part and isinstance(part[0], str)).strip()[:MAX_CHARS]
+        source = data[2][:24]
+    except (httpx.HTTPError, ValueError, LookupError, TypeError, RecursionError) as e:
+        log.info("translation failed: %s", type(e).__name__)
         return None
     # hashtags, names and emoji come back unchanged
     if source == target or not translated or translated == text:

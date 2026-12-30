@@ -63,7 +63,7 @@ async def _json(client, endpoint, params):
                         return None
                 value = json.loads(chunks)
                 return value if isinstance(value, dict) else None
-    except (httpx.HTTPError, ValueError, TimeoutError):
+    except (httpx.HTTPError, ValueError, TimeoutError, RecursionError):
         return None
 
 
@@ -130,7 +130,7 @@ async def _bluesky(client, url: str) -> Post | None:
 async def fetch(kind: str, url: str, *, transport=None) -> Post | None:
     if classify(url) != kind or kind not in (*ENDPOINTS, "bluesky"):
         return None
-    async with httpx.AsyncClient(timeout=8, follow_redirects=False, transport=transport,
+    async with httpx.AsyncClient(timeout=8, follow_redirects=False, trust_env=False, transport=transport,
                                  headers={"User-Agent": "TeleView/0.2"}) as client:
         if kind == "bluesky":
             return await _bluesky(client, url)

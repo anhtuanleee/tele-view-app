@@ -6,9 +6,9 @@ Mặc định bot tự thử thêm tối đa 2 lần khi download thất bại d
 timeout, proxy/VPN chưa sẵn sàng hoặc HTTP 500/502/503/504 không kèm hạn chế
 truy cập. Lần 1 chờ 5 phút; lần 2 chờ 15 phút từ lần thất bại trước.
 Không retry 403, 429, giới hạn tuổi/quyền truy cập, link không hỗ trợ,
-video đã xóa, livestream, giới hạn thời lượng/dung lượng, lỗi không rõ
+video đã xóa, livestream, giới hạn thời lượng/dung lượng, quá deadline xử lý (media_job_timeout), lỗi không rõ
 nguyên nhân hay lỗi Telegram (có thể upload đã được nhận nhưng mất ACK).
-Không retry lại các album đã gửi một phần hoặc preview đã gửi thành công.
+Không retry lại các album đã gửi một phần hoặc preview đã gửi thành công. Nếu toàn bộ album thất bại do lỗi tạm thời và chưa gửi gì, giữ mã lỗi để xếp lịch retry.
 
 - Hàng đợi retry chỉ giữ tham chiếu message/link trong RAM; không lưu video,
   link retry hoặc job vào database. Restart/redeploy làm mất retry đang chờ.
