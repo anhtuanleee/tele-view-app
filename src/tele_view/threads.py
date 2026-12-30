@@ -4,6 +4,7 @@ import re
 import httpx
 
 from .post import Media, Post
+from .safe_http import PAGE_HOSTS, request_bytes, allowed_media, array, obj, string
 
 # yt-dlp has no Threads extractor. Logged-out browsers get a login wall, but the page served to
 # search crawlers embeds the post as JSON, including its video and photo URLs
@@ -28,12 +29,13 @@ def _find(node, code: str) -> dict | None:
 
 
 def _media(item: dict) -> Media | None:
-    videos = item.get("video_versions") or []
+    videos = array(item.get("video_versions"))
     if videos:
-        return Media("video", videos[0]["url"])
-    # a video item also carries its thumbnail here, so only use images when there's no video
-    images = (item.get("image_versions2") or {}).get("candidates") or []
-    return Media("photo", images[0]["url"]) if images else None
+        return next((Media("video", url) for v in videos
+                     if allowed_media("threads", url := obj(v).get("url"))), None)
+    images = array(obj(item.get("image_versions2")).get("candidates"))
+    return next((Media("photo", url) for v in images
+                 if allowed_media("threads", url := obj(v).get("url"))), None)
 
 
 async def fetch(url: str) -> Post | None:
@@ -41,30 +43,33 @@ async def fetch(url: str) -> Post | None:
     if not m:
         return None
     code = m.group(1)
-    async with httpx.AsyncClient(timeout=20, follow_redirects=True, headers={"User-Agent": CRAWLER_UA}) as client:
-        try:
-            resp = await client.get(url)
-            resp.raise_for_status()
-        except httpx.HTTPError:
-            return None
-
+    async with httpx.AsyncClient(timeout=15, follow_redirects=False, trust_env=False,
+                                 headers={"User-Agent": CRAWLER_UA}) as client:
+        result = await request_bytes(client, url, PAGE_HOSTS["threads"], timeout=25)
+    if result is None:
+        return None
+    _, raw = result
     post = None
-    for blob in JSON_RE.findall(resp.text):
+    for match in JSON_RE.finditer(raw.decode("utf-8", errors="replace")):
+        blob = match[1]
         if code in blob:
             try:
                 post = _find(json.loads(blob), code)
-            except json.JSONDecodeError:
+            except (ValueError, RecursionError):
                 continue
             if post:
                 break
     if post is None:
         return None
 
-    media = [m for item in post.get("carousel_media") or [post] if (m := _media(item))]
-    user = post.get("user") or {}
+    media = [m for item in (array(post.get("carousel_media")) or [post])[:10] if (m := _media(obj(item)))]
+    user = obj(post.get("user"))
+    text = string(obj(post.get("caption")).get("text"))
+    if not (text or media):
+        return None
     return Post(
-        author=user.get("full_name") or user.get("username", ""),
-        handle=user.get("username", ""),
-        text=(post.get("caption") or {}).get("text", ""),
+        author=string(user.get("full_name") or user.get("username"), 128),
+        handle=string(user.get("username"), 128),
+        text=text,
         media=media,
     )

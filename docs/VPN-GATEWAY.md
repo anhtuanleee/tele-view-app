@@ -110,7 +110,7 @@ PROXY_TIMEOUT_SECONDS=15
 Nếu chưa đặt TIKTOK_PROXY_CHAT_IDS, mọi chat đang được bot phục vụ đều dùng VPN
 cho video TikTok. Thay ID ví dụ bằng ID thật nếu khai báo. Chat ngoài danh sách
 vẫn dùng route direct. Timeout là socket timeout cho request, không phải tổng
-thời gian tải video. Save rồi Deploy.
+thời gian tải video. Deadline riêng MEDIA_JOB_TIMEOUT_SECONDS (mặc định 1800 giây) áp dụng cho mỗi video tải và xử lý trong bot. Save rồi Deploy.
 
 ## 5. Kiểm tra
 

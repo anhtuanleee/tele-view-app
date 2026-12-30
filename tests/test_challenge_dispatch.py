@@ -12,6 +12,8 @@ class ChallengeDispatch(unittest.IsolatedAsyncioTestCase):
         self.app = object.__new__(TeleView)
         self.app.cfg = SimpleNamespace(youtube_shorts_preview=True, tiktok_proxy=None)
         self.app.cfg.for_chat = Mock(return_value=self.app.cfg)
+        self.app._active_since = {}
+        self.app._active_deadlines = {}
         self.app.cache = SimpleNamespace(get=Mock(return_value=None))
         self.app.send_video = AsyncMock()
         self.app.send_public_preview = AsyncMock()

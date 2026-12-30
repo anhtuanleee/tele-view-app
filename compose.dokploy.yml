@@ -14,7 +14,8 @@ services:
       MAX_DOWNLOAD_MB: "0" # no fixed input file-size cap
       MAX_VIDEO_SECONDS: "900"
       FFMPEG_THREADS: "1"
-      FFMPEG_TIMEOUT: "0" # no total transcode-time cap
+      FFMPEG_TIMEOUT: "0" # isolated job deadline below covers FFmpeg
+      MEDIA_JOB_TIMEOUT_SECONDS: "${MEDIA_JOB_TIMEOUT_SECONDS:-1800}"
       MIN_FREE_MB: "512"
       CACHE_TTL_SECONDS: "0" # production: do not persist video file IDs, URLs or captions
       MAX_ALBUM_VIDEOS: "2"

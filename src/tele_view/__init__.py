@@ -34,6 +34,8 @@ from .retry import RetryQueue, retryable
 from .media_errors import REDDIT_GATE_CODES, public_challenge_fallback, public_post_fallback
 from .translate import Translation, translate
 from .telemetry import job_id
+from .safe_http import allowed_media
+from .video_worker import download_isolated
 
 log = logging.getLogger("tele_view")
 
@@ -69,15 +71,15 @@ def _trim(text: str, limit: int) -> str:
     # Telegram measures length in UTF-16 code units, so most emoji count as two
     if limit <= 0:
         return ""
-    units = text.encode("utf-16-le")
+    units = text.encode("utf-16-le", errors="replace")
     if len(units) // 2 <= limit:
-        return text
+        return units.decode("utf-16-le")
     return units[: (limit - 1) * 2].decode("utf-16-le", "ignore").rstrip() + "…"
 
 
 def _visible_len(html: str) -> int:
     """Length as Telegram counts it: after parsing tags and entities, in UTF-16 code units."""
-    return len(unescape(re.sub(r"<[^>]+>", "", html)).encode("utf-16-le")) // 2
+    return len(unescape(re.sub(r"<[^>]+>", "", html)).encode("utf-16-le", errors="replace")) // 2
 
 
 def _text_block(text: str, limit: int) -> str:
@@ -92,8 +94,10 @@ def _body(text: str, limit: int, translation: Translation | None = None) -> str:
     """Post text; when translated, the translation comes first and the original sits collapsed below."""
     if translation is None:
         return _text_block(text, limit)
-    note = f"🌐 Bản gốc ({translation.source.upper()}):"
-    half = (limit - len(note) - 2) // 2
+    note = f"🌐 Bản gốc ({_trim(translation.source.upper(), 24)}):"
+    half = (limit - _visible_len(escape(note)) - 2) // 2
+    if half <= 0:
+        return _text_block(text, limit)
     original = escape(_trim(text.strip(), half))
     return f"{_text_block(translation.text, half)}\n<blockquote expandable>{escape(note)}\n{original}</blockquote>"
 
@@ -110,11 +114,12 @@ def _video_text(v: video.Video) -> str:
 def _video_caption(v: video.Video, url: str, label: str, translation: Translation | None = None) -> str:
     source = f'🔗 <a href="{escape(url)}">{escape(label)}</a>'
     if v.uploader:
-        source += f" · {escape(v.uploader)}"
+        source += f" · {escape(_trim(v.uploader, 128))}"
     body = _video_text(v)
     # Telegram counts the caption limit after parsing, so tags don't use up room
-    room = CAPTION_LIMIT - len(f"{label} · {v.uploader}") - 8
-    return f"{_body(body, room, translation)}\n\n{source}" if body.strip() else source
+    room = CAPTION_LIMIT - _visible_len(source) - 2
+    content = _body(body, room, translation) if body.strip() and room > 0 else ""
+    return f"{content}\n\n{source}" if content else source
 
 
 def _error_text(kind: str, error: Exception) -> str:
@@ -177,6 +182,8 @@ class TeleView:
         self._busy_notice_at = 0.0
         self._chat_pending: dict[int, int] = {}
         self._inflight: set[tuple[int, str]] = set()
+        self._active_since: dict[str, float] = {}
+        self._active_deadlines: dict[str, tuple[str, float]] = {}
         self.retries = RetryQueue(cfg.max_pending_jobs, cfg.max_per_chat_pending)
         # strong references keep pending error-reply deletions from being garbage collected
         self.cleanups: set[asyncio.Task] = set()
@@ -184,8 +191,18 @@ class TeleView:
     async def translate(self, text: str) -> Translation | None:
         return await translate(text, self.cfg.translate_to) if self.cfg.translate_to else None
 
+    def _stage(self, name: str, timeout: float) -> None:
+        identifier = job_id.get()
+        if identifier in self._active_since:
+            self._active_deadlines[identifier] = (name, time.monotonic() + timeout + 15)
+
     def stats(self) -> dict:
+        now = time.monotonic()
         return {
+            "active_oldest_s": int(max((now - started for started in self._active_since.values()), default=0)),
+            "overdue_jobs": sum(now > deadline for _, deadline in self._active_deadlines.values()),
+            "active_stages": {name: sum(stage == name for stage, _ in self._active_deadlines.values())
+                              for name in {stage for stage, _ in self._active_deadlines.values()}},
             "processing": self.processing,
             "active": self.active,
             "queued": self.processing - self.active,
@@ -286,11 +303,17 @@ class TeleView:
         try:
             async with self.jobs:
                 self.active += 1
+                self._active_since[identifier] = time.monotonic()
+                self._stage("metadata", 120)
                 log.info("event=job.start job=%s platform=%s wait_s=%.2f retry=%d", identifier, kind,
                          time.monotonic() - queued_at, retry_number)
                 try:
                     if retry_number == 0 and self.cache.get(url) is None:
-                        status = await message.reply(f"⏳ Đang xử lý {PLATFORM_LABELS[kind]}…", disable_notification=True)
+                        try:
+                            async with asyncio.timeout(15):
+                                status = await message.reply(f"⏳ Đang xử lý {PLATFORM_LABELS[kind]}…", disable_notification=True)
+                        except (TelegramAPIError, TimeoutError):
+                            log.info("event=notice.skipped job=%s", identifier)
                     # TelegramNetworkError during a send may mean Telegram accepted
                     # the upload but its response was lost. Do not resend blindly.
                     await self.send_social(message, url, kind)
@@ -299,6 +322,8 @@ class TeleView:
                              identifier, kind, time.monotonic() - queued_at, retry_number)
                 finally:
                     self.active -= 1
+                    self._active_since.pop(identifier, None)
+                    self._active_deadlines.pop(identifier, None)
             return None
         except Exception as e:
             self.failed += 1
@@ -365,6 +390,7 @@ class TeleView:
             # alternate media extractor for a blocked request.
             if public_challenge_fallback(kind, e):
                 if kind == "youtube":
+                    self._stage("metadata", 120)
                     post = await public_preview.fetch(kind, url)
                     if post is not None:
                         post.note = f"{e}\n{post.note}"
@@ -373,6 +399,7 @@ class TeleView:
                 # Instagram embed access is not a media download API. If the video
                 # cannot be fetched, return source only instead of scraping around
                 # the login check or guessing that a post is age-restricted.
+                self._stage("upload", 600)
                 await message.answer(
                     f"⚠️ <b>{escape(label)} — chưa tải được video</b>\n"
                     f"{escape(str(e))}\n"
@@ -386,6 +413,7 @@ class TeleView:
                 # A VPN failure must not silently switch to a second media route.
                 raise
             if kind == "youtube":
+                self._stage("metadata", 120)
                 post = await public_preview.fetch(kind, url)
                 if post is not None:
                     post.note = f"{e}\n{post.note}"
@@ -420,6 +448,7 @@ class TeleView:
                                  text=post.text, note=(post.note + "\nKhông tải được ảnh xem trước.").strip()))
 
     async def fetch_post(self, kind: str, url: str) -> Post | None:
+        self._stage("metadata", 120)
         if kind == "x":
             return await tweet.fetch(url)
         if kind == "threads":
@@ -450,12 +479,18 @@ class TeleView:
         reply = ReplyParameters(message_id=message.message_id, allow_sending_without_reply=True)
         cached = self.cache.get(url)
         if cached and cached[0] == "video":
+            self._stage("upload", 600)
             await message.answer_video(cached[1], caption=cached[2], reply_parameters=reply, supports_streaming=True)
             return
 
-        await message.bot.send_chat_action(message.chat.id, ChatAction.UPLOAD_VIDEO)
+        with contextlib.suppress(TelegramAPIError, TimeoutError):
+            async with asyncio.timeout(15):
+                await message.bot.send_chat_action(message.chat.id, ChatAction.UPLOAD_VIDEO)
         with tempfile.TemporaryDirectory(dir=self.cfg.data_dir) as tmp:
-            v = await asyncio.to_thread(video.download, source or url, self.cfg.for_chat(message.chat.id), Path(tmp))
+            cfg = self.cfg.for_chat(message.chat.id)
+            self._stage("media", cfg.media_job_timeout_seconds)
+            v = await download_isolated(source or url, cfg, Path(tmp))
+            self._stage("caption", 30)
             if post is not None:
                 caption = await self.post_caption(post, url, label, CAPTION_LIMIT)
             else:
@@ -465,6 +500,7 @@ class TeleView:
             log.info("event=upload.start job=%s platform=%s bytes=%d duration_s=%d timeout_s=%d",
                      job_id.get(), classify(url), v.path.stat().st_size, v.duration, timeout)
             started = time.monotonic()
+            self._stage("upload", timeout)
             try:
                 sent = await message.bot(
                     message.answer_video(
@@ -489,22 +525,31 @@ class TeleView:
             self.cache.put(url, "video", sent.video.file_id, caption)
 
     async def post_caption(self, post: Post, url: str, label: str, limit: int) -> str:
+        self._stage("caption", 30)
         author, handle, note = _trim(post.author, 128), _trim(post.handle, 128), _trim(post.note, 256)
         names = [f"<b>{escape(author)}</b>" if author else "", f"@{escape(handle)}" if handle else ""]
-        parts = [" ".join(filter(None, names))]
-        if post.text.strip():
-            room = limit - len(f"{author} @{handle} {label} {note}".encode("utf-16-le")) // 2 - 12
-            parts.append(_body(post.text, room, await self.translate(post.text)))
-        if note:
-            parts.append(f"<i>{escape(note)}</i>")
+        head = " ".join(filter(None, names))
+        tail = f"<i>{escape(note)}</i>" if note else ""
         source = f'🔗 <a href="{escape(url)}">{escape(label)}</a>'
-        head = "\n".join(filter(None, parts))
-        return f"{head}\n\n{source}" if head else source
+        fixed = [part for part in (head, tail, source) if part]
+        room = limit - _visible_len("\n".join(fixed)) - 3
+        body = _body(post.text, room, await self.translate(post.text)) if post.text.strip() and room > 0 else ""
+        prefix = "\n".join(filter(None, (head, body, tail)))
+        return f"{prefix}\n\n{source}" if prefix else source
 
     async def send_post(self, message: Message, url: str, label: str, post: Post) -> None:
         reply = ReplyParameters(message_id=message.message_id, allow_sending_without_reply=True)
+        if post.media:
+            kind = classify(url)
+            allowed = [m for m in post.media if m.kind in ("photo", "video") and allowed_media(kind, m.url)]
+            if not allowed:
+                raise video.VideoError("Không có URL media hợp lệ từ nguồn công khai.", blocked=True, code="unsafe_media_url")
+            if len(allowed) != len(post.media):
+                post = Post(author=post.author, handle=post.handle, text=post.text, media=allowed,
+                            note=(post.note + "\nMột số URL media không hợp lệ đã bị bỏ qua.").strip())
         if not post.media:
             text = await self.post_caption(post, url, label, MESSAGE_LIMIT)
+            self._stage("upload", 600)
             await message.answer(text, reply_parameters=reply, link_preview_options=LinkPreviewOptions(is_disabled=True))
             return
         if len(post.media) == 1 and post.videos:
@@ -514,11 +559,14 @@ class TeleView:
 
         caption = await self.post_caption(post, url, label, CAPTION_LIMIT)
         if post.videos:
-            await message.bot.send_chat_action(message.chat.id, ChatAction.UPLOAD_VIDEO)
+            with contextlib.suppress(TelegramAPIError, TimeoutError):
+                async with asyncio.timeout(15):
+                    await message.bot.send_chat_action(message.chat.id, ChatAction.UPLOAD_VIDEO)
         with tempfile.TemporaryDirectory(dir=self.cfg.data_dir) as tmp:
             items: list[InputMediaPhoto | InputMediaVideo] = []
             skipped = max(0, len(post.media) - 10)
             video_count = 0
+            failures = []
             for i, m in enumerate(post.media[:10]):
                 if m.kind == "photo":
                     items.append(InputMediaPhoto(media=m.url))
@@ -528,11 +576,14 @@ class TeleView:
                     continue
                 video_count += 1
                 try:
-                    v = await asyncio.to_thread(video.download, m.url, self.cfg.for_chat(message.chat.id), Path(tmp) / str(i))
+                    cfg = self.cfg.for_chat(message.chat.id)
+                    self._stage("media", cfg.media_job_timeout_seconds)
+                    v = await download_isolated(m.url, cfg, Path(tmp) / str(i))
                 except video.VideoError as e:
                     # one bad item shouldn't sink the rest of the album
                     log.info("event=album.video_skipped job=%s platform=%s reason=%s upstream_status=%s",
                              job_id.get(), classify(url), e.code, e.upstream_status)
+                    failures.append(e)
                     skipped += 1
                     continue
                 items.append(InputMediaVideo(
@@ -540,6 +591,12 @@ class TeleView:
                     supports_streaming=True,
                 ))
             if not items:
+                # No Telegram send happened: preserve an entirely transient
+                # failure for RetryQueue. Never resend a successful partial album.
+                if failures and all(retryable(error) for error in failures):
+                    raise failures[0]
+                if failures:
+                    raise next((error for error in failures if not retryable(error)), failures[0])
                 raise video.VideoError("Không tải được ảnh hay video nào trong bài này.")
             if skipped:
                 caption += f"\n<i>Bỏ qua {skipped} mục do giới hạn hoặc lỗi xử lý.</i>"
@@ -550,6 +607,7 @@ class TeleView:
                      job_id.get(), classify(url), len(items),
                      sum(isinstance(item, InputMediaVideo) for item in items))
             started = time.monotonic()
+            self._stage("upload", 600)
             try:
                 if len(items) == 1:
                     first = items[0]
@@ -565,6 +623,7 @@ class TeleView:
             log.info("event=upload.album_complete job=%s platform=%s items=%d elapsed_s=%.2f",
                      job_id.get(), classify(url), len(items), time.monotonic() - started)
         if not fits:
+            self._stage("upload", 600)
             await message.answer(caption, link_preview_options=LinkPreviewOptions(is_disabled=True))
 
 

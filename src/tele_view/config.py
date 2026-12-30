@@ -42,6 +42,7 @@ class Config:
     tiktok_proxy: str | None = None
     tiktok_proxy_chat_ids: frozenset[int] = frozenset()
     proxy_timeout_seconds: int = 15
+    media_job_timeout_seconds: int = 1800  # full isolated download + processing deadline
 
     def for_chat(self, chat_id: int) -> "Config":
         if self.tiktok_proxy_chat_ids and chat_id not in self.tiktok_proxy_chat_ids:
@@ -139,4 +140,5 @@ def load_config() -> Config:
         tiktok_proxy=_tiktok_proxy(),
         tiktok_proxy_chat_ids=_proxy_chats(),
         proxy_timeout_seconds=env_int("PROXY_TIMEOUT_SECONDS", 15, 5, 60),
+        media_job_timeout_seconds=env_int("MEDIA_JOB_TIMEOUT_SECONDS", 1800, 60, 7200),
     )

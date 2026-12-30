@@ -23,6 +23,8 @@ class RetryDispatchTests(unittest.IsolatedAsyncioTestCase):
         self.app.processing = self.app.active = self.app.succeeded = self.app.failed = self.app.rejected = 0
         self.app._chat_pending = {}
         self.app._inflight = set()
+        self.app._active_since = {}
+        self.app._active_deadlines = {}
         self.app._busy_notice_at = 0
         self.app.cleanups = set()
         self.message = SimpleNamespace(chat=SimpleNamespace(id=123), reply=AsyncMock(
