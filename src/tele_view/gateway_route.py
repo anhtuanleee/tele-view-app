@@ -14,11 +14,11 @@ TRACE_URL = "https://www.cloudflare.com/cdn-cgi/trace"
 MAX_PHOTO = 10 * 1024 * 1024
 
 
-async def verify_gateway(kind: str, proxy: str) -> None:
-    """Check the observed egress country on the exact configured HTTP proxy.
+async def verify_gateway(kind: str, proxy: str | None) -> None:
+    """Check the observed egress country on the explicit route: HTTP proxy or direct.
 
     This is a point-in-time GeoIP check, not a guarantee against reconnects.
-    Never fall back to direct traffic on a missing/wrong location.
+    Never fall back to a different route on a missing/wrong location.
     """
     expected = COUNTRIES[kind]
     async with httpx.AsyncClient(proxy=proxy, trust_env=False, follow_redirects=False, timeout=10) as client:
@@ -34,10 +34,10 @@ async def verify_gateway(kind: str, proxy: str) -> None:
                     job_id.get(), kind, expected, observed)
         raise VideoError(f"VPN Gateway {expected} chưa xác minh được đúng quốc gia. Thử lại sau.",
                          code="proxy_unavailable")
-    log.info("event=gateway.route_verified job=%s platform=%s country=%s", job_id.get(), kind, expected)
+    log.info("event=gateway.route_verified job=%s platform=%s country=%s route=%s", job_id.get(), kind, expected, "vpn" if proxy else "direct")
 
 
-async def download_photo(kind: str, proxy: str, url: str, destination: Path) -> Path:
+async def download_photo(kind: str, proxy: str | None, url: str, destination: Path) -> Path:
     """Send a local file to Telegram rather than asking Telegram to fetch the URL."""
     if not allowed_media(kind, url):
         raise VideoError("URL ảnh không hợp lệ.", blocked=True, code="unsafe_media_url")
