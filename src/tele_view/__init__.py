@@ -26,7 +26,7 @@ from aiogram.types import (
 
 from . import facebook, preview, public_preview, threads, tiktok, tweet, video
 from .cache import Cache
-from .config import Config, load_config, platform_proxy
+from .config import Config, load_config, platform_proxy, country_route_required
 from .gateway_route import verify_gateway, download_photo
 from .health import Health
 from .links import PLATFORM_LABELS, PREVIEW_ONLY, classify, expected_media, extract_urls
@@ -366,8 +366,9 @@ class TeleView:
             await self.send_public_preview(message, url, label, post)
             return
 
-        proxy = platform_proxy(self.cfg.for_chat(message.chat.id), kind)
-        if proxy:
+        cfg = self.cfg.for_chat(message.chat.id)
+        proxy = platform_proxy(cfg, kind)
+        if country_route_required(cfg, kind):
             await verify_gateway(kind, proxy)
         expect = expected_media(kind, url)
         # X, Threads and Facebook pages list everything a post holds, so read the post first unless the link
@@ -576,7 +577,7 @@ class TeleView:
             failures = []
             for i, m in enumerate(post.media[:10]):
                 if m.kind == "photo":
-                    if proxy:
+                    if country_route_required(cfg, origin):
                         try:
                             self._stage("photo", 35)
                             path = await download_photo(origin, proxy, m.url, Path(tmp) / f"photo-{i}")

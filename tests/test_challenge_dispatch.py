@@ -164,3 +164,24 @@ class ChallengeDispatch(unittest.IsolatedAsyncioTestCase):
             await self.app.send_social(self.message, url, "reddit")
         self.app.fetch_post.assert_awaited_once_with("reddit", url, proxy=self.app.cfg.reddit_proxy)
         self.app.send_post.assert_awaited_once()
+
+
+    async def test_reddit_direct_sg_preflight_fails_closed(self):
+        self.app.cfg.reddit_direct_sg_enabled = True
+        with patch("tele_view.verify_gateway", AsyncMock(side_effect=video.VideoError(
+                "wrong country", code="proxy_unavailable"))) as verify:
+            with self.assertRaises(video.VideoError):
+                await self.app.send_social(self.message, "https://www.reddit.com/r/test/comments/abc123/", "reddit")
+        verify.assert_awaited_once_with("reddit", None)
+        self.app.send_video.assert_not_awaited()
+        self.app.fetch_post.assert_not_awaited()
+
+    async def test_reddit_direct_sg_keeps_explicit_403(self):
+        self.app.cfg.reddit_direct_sg_enabled = True
+        self.app.send_video.side_effect = explain_error("HTTP Error 403", platform="reddit")
+        with patch("tele_view.verify_gateway", AsyncMock()) as verify:
+            with self.assertRaises(video.VideoError):
+                await self.app.send_social(self.message, "https://www.reddit.com/r/test/comments/abc123/", "reddit")
+        verify.assert_awaited_once_with("reddit", None)
+        self.app.send_video.assert_awaited_once()
+        self.app.fetch_post.assert_not_awaited()

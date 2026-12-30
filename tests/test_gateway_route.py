@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 import httpx
 
-from tele_view.config import load_config, platform_proxy
+from tele_view.config import load_config, platform_proxy, country_route_required
 from tele_view.gateway_route import download_photo, verify_gateway
 from tele_view.media_errors import VideoError
 
@@ -28,10 +28,31 @@ class GatewayRouteTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(SystemExit):
                     load_config()
 
+    def test_direct_sg_config_is_explicit_and_exclusive(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
+            "BOT_TOKEN": "fixture", "DATA_DIR": tmp, "REDDIT_DIRECT_SG_ENABLED": "true",
+            "TIKTOK_PROXY_ENABLED": "true", "TIKTOK_PROXY": "http://vpngate:8888",
+        }, clear=True):
+            cfg = load_config()
+            self.assertTrue(country_route_required(cfg, "reddit"))
+            self.assertIsNone(platform_proxy(cfg, "reddit"))
+            self.assertEqual(platform_proxy(cfg, "tiktok"), "http://vpngate:8888")
+            self.assertFalse(country_route_required(cfg, "facebook"))
+            with patch.dict(os.environ, {"REDDIT_PROXY_ENABLED": "true",
+                                        "REDDIT_PROXY": "http://vpngate-sg:8888"}):
+                with self.assertRaises(SystemExit):
+                    load_config()
+            with patch.dict(os.environ, {"REDDIT_DIRECT_SG_ENABLED": "maybe"}):
+                with self.assertRaises(SystemExit):
+                    load_config()
+
     async def test_country_check_pass_and_fail_closed(self):
         original = httpx.AsyncClient
         for kind, proxy, loc in (
             ("reddit", "http://vpngate-sg:8888", "SG"),
+            ("reddit", None, "SG"),
+            ("reddit", None, "VN"),
+            ("reddit", None, ""),
             ("tiktok", "http://vpngate:8888", "VN"),
             ("reddit", "http://vpngate-sg:8888", "VN"),
             ("tiktok", "http://vpngate:8888", "SG"),
