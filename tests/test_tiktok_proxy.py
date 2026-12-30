@@ -54,6 +54,17 @@ class TikTokProxyTests(unittest.TestCase):
             self.assertNotIn("cookiefile", opts)
             self.assertNotIn("cookiesfrombrowser", opts)
 
+    def test_direct_sg_explicitly_disables_inherited_proxy(self):
+        cfg = self.config(REDDIT_DIRECT_SG_ENABLED="true")
+        for url, origin in (
+            ("https://www.reddit.com/r/test/comments/abc123/", None),
+            ("https://v.redd.it/test/DASH_720.mp4", "reddit"),
+        ):
+            self.assertEqual(download_route(cfg, url, origin), "direct_sg")
+            self.assertEqual(_ydl_opts(cfg, self.path, url, origin)["proxy"], "")
+        self.assertEqual(_ydl_opts(cfg, self.path, TT)["proxy"], "http://vpngate:8888")
+        self.assertEqual(_ydl_opts(cfg, self.path, YT)["proxy"], "http://other:8888")
+
     def test_proxy_only_tiktok_and_no_stored_cookies(self):
         cfg = self.config()
         for url in (TT, "https://www.tiktok.com/@test/video/123"):
