@@ -114,30 +114,32 @@ lỗi nội dung, đăng nhập hay giới hạn truy cập.
 
 ```mermaid
 flowchart TD
-    Tick["Manager kiểm tra mỗi 30 giây"] --> Fresh{"Heartbeat mới và đúng hash config?"}
+    Tick["Manager kiểm tra mỗi 15 giây"] --> Fresh{"Heartbeat mới và đúng hash config?"}
     Fresh -->|"Không"| Wait["Không can thiệp / đợi lần kiểm tra sau"]
     Fresh -->|"Có"| Healthy{"Trạng thái gateway?"}
     Healthy -->|"Healthy"| Good["Giữ kết nối; ghi last-good nếu candidate đã xác minh"]
     Healthy -->|"Starting / stopping"| Wait
     Healthy -->|"Unhealthy"| Failures{"Đủ 3 lần lỗi liên tiếp?"}
     Failures -->|"Chưa"| Wait
-    Failures -->|"Đủ"| Rollback{"Candidate lỗi sau grace và có last-good cùng country?"}
-    Rollback -->|"Có"| Restore["Rollback cấu hình đã xác minh"]
-    Rollback -->|"Không"| Cooldown{"Đã hết cooldown?"}
+    Failures -->|"Đủ"| Grace{"Đã hết grace nếu đang thử candidate?"}
+    Grace -->|"Chưa"| Wait
+    Grace -->|"Rồi"| Cooldown{"Đã hết cooldown?"}
     Cooldown -->|"Chưa"| Wait
     Cooldown -->|"Rồi"| CSV["Đọc VPN Gate CSV; lọc country và endpoint"]
     CSV --> Eligible{"Có candidate hợp lệ / có thể thử?"}
     Eligible -->|"Không"| WebEnabled{"VN và web fallback bật?"}
     WebEnabled -->|"Có"| Website["Đọc VPN Gate website; tải tối đa 3 config công bố"]
-    WebEnabled -->|"Không"| Wait
+    WebEnabled -->|"Không"| Cache["Đọc cache CSV còn hạn, cùng country"]
     Website --> Valid{"Config hợp lệ và có thể thử?"}
-    Valid -->|"Không"| Wait
+    Valid -->|"Không"| Cache
+    Cache --> Cached{"Có config hợp lệ / có thể thử?"}
+    Cached -->|"Không"| Wait
+    Cached -->|"Có"| Recheck
     Eligible -->|"Có"| Recheck
     Valid -->|"Có"| Recheck{"Gateway vẫn unhealthy và config không đổi?"}
     Recheck -->|"Không"| Wait
     Recheck -->|"Có"| Write["Ghi candidate atomically vào vpn-config"]
     Write --> Reload["Supervisor phát hiện đổi SHA-256"]
-    Restore --> Reload
     Reload --> Restart["Dừng tiến trình Gluetun; Docker restart policy khởi động lại"]
     Restart --> Monitor["Heartbeat theo snapshot mới"]
     Monitor --> Tick
@@ -150,15 +152,17 @@ flowchart TD
 | Tham số | Giá trị |
 |---|---:|
 | Chu kỳ heartbeat Gateway | 5 giây |
-| Chu kỳ Manager | 30 giây |
+| Chu kỳ Manager | 15 giây |
 | Tuổi heartbeat tối đa | 30 giây |
 | Số lần unhealthy liên tiếp | 3 |
 | Grace khởi động Gateway | 45 giây |
-| Cooldown đổi config thực tế | 180 giây |
-| Khoảng cách tối thiểu giữa các lần tra catalog | 120 giây |
+| Cooldown đổi config thực tế | 90 giây |
+| Grace tối thiểu của candidate | 120 giây |
+| Khoảng cách tối thiểu giữa các lần tra catalog | 60 giây |
+| Cache CSV | 16 config / TTL 30 phút |
 | Tạm loại endpoint đã thử | 900 giây |
 | Tạm loại TCP probe thất bại | 300 giây |
-| TCP probe timeout / số probe mỗi lượt | 3 giây / tối đa 3 |
+| TCP probe timeout / số probe mỗi lượt | 3 giây / tối đa 15 |
 | Config web tải mỗi lượt | Tối đa 3 |
 | Country mặc định | `VN` |
 
@@ -167,7 +171,8 @@ không phải hai nhà cung cấp độc lập. UDP được thử tunnel thực
 preflight không chứng minh kết nối UDP. Candidate từ nguồn công khai phải đi
 qua bộ lọc config; không chấp nhận chỉ thị script/plugin và không hạ yêu cầu
 xác minh TLS. Nếu không có relay đủ điều kiện, manager đợi và thử lại,
-không tự mở route tải VPN trực tiếp.
+không tự mở route tải VPN trực tiếp. Không tự rollback về last-good;
+backup vẫn được giữ và endpoint vừa thất bại được cập nhật cooldown.
 
 `healthy` là trạng thái healthcheck của gateway, không tự chứng minh
 IP exit thuộc Việt Nam hoặc video được gửi lên Telegram. Cần kiểm tra riêng

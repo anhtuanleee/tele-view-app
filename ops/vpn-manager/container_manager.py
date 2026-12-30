@@ -1,7 +1,9 @@
 """Recovery sidecar. No Docker API or control socket; only named-volume files."""
+import base64
 import fcntl
 import http.client
 import itertools
+import json
 import logging
 import os
 import re
@@ -17,16 +19,19 @@ CONFIG = Path("/managed-config/custom.ovpn")
 STATE = Path("/manager-state")
 HEALTH = Path("/managed-health/status")
 SEED = Path("/seed/custom.ovpn")
-INTERVAL = 30
-COOLDOWN = 180
-CATALOG_INTERVAL = 120
+INTERVAL = 15
+COOLDOWN = 90
+CATALOG_INTERVAL = 60
 RETRY_ENDPOINT = 900
 PROBE_RETRY = 300
 PROBE_TIMEOUT = 3
 MAX_TCP_PROBES = 15
 MAX_HEALTH_AGE = 30
-PENDING_GRACE = 180
+PENDING_GRACE = 120
 MAX_CONFIG = 128 * 1024
+CACHE_TTL = 1800
+MAX_CACHED_RELAYS = 16
+MAX_CACHE_BYTES = MAX_CACHED_RELAYS * (MAX_CONFIG * 2 + 512)
 log = logging.getLogger("vpn-manager")
 
 
@@ -79,7 +84,6 @@ def defaults():
 
 
 def load():
-    import json
     state = defaults()
     path = STATE / "state.json"
     if path.exists():
@@ -89,8 +93,64 @@ def load():
 
 
 def save(state):
-    import json
     atomic(STATE / "state.json", json.dumps(state).encode())
+
+
+def read_cache(country, now):
+    """Recover only recent, same-country CSV configs that still pass the allowlist."""
+    path = STATE / "catalog-cache.json"
+    try:
+        if not path.exists():
+            return {}
+        secure_path(path)
+        with path.open("rb") as stream:
+            raw = stream.read(MAX_CACHE_BYTES + 1)
+        if len(raw) > MAX_CACHE_BYTES:
+            raise ValueError("cache too large")
+        cache = json.loads(raw)
+        if cache["country"] != country:
+            return {}
+        entries = cache["entries"]
+        if not isinstance(entries, list) or len(entries) > MAX_CACHED_RELAYS:
+            raise ValueError("invalid cache size")
+        valid = {}
+        for entry in entries:
+            try:
+                endpoint, ts = entry["endpoint"], entry["seen"]
+                if not 0 <= now - ts < CACHE_TTL:
+                    continue
+                cfg = base64.b64decode(entry["config"], validate=True)
+                actual, canonical = sanitize(cfg, endpoint.split(":")[0])
+                if (actual, canonical) == (endpoint, cfg):
+                    valid[endpoint] = (ts, cfg)
+            except (ValueError, TypeError, KeyError, AttributeError, UnicodeError):
+                continue
+        return valid
+    except (OSError, ValueError, TypeError, KeyError, UnicodeError):
+        log.warning("event=catalog_cache_ignored")
+        return {}
+
+
+def update_cache(country, now, fresh, cached):
+    """Persist a bounded snapshot; failed writes never stop live discovery."""
+    if not fresh:
+        return
+    # Preserve ranking among fresh entries, then retain unused older entries.
+    entries = {}
+    for ep, cfg in fresh:
+        if ep not in entries and len(entries) < MAX_CACHED_RELAYS:
+            entries[ep] = (now, cfg)
+    for ep, entry in cached.items():
+        if ep not in entries and len(entries) < MAX_CACHED_RELAYS:
+            entries[ep] = entry
+    payload = {"country": country, "entries": [
+        {"endpoint": ep, "seen": ts, "config": base64.b64encode(cfg).decode("ascii")}
+        for ep, (ts, cfg) in entries.items()
+    ]}
+    try:
+        atomic(STATE / "catalog-cache.json", json.dumps(payload).encode())
+    except OSError:
+        log.warning("event=catalog_cache_write_failed")
 
 
 def mark_good(state, raw, country):
@@ -211,24 +271,12 @@ def tick(country, state, now):
     if state["failures"] < THRESHOLD:
         log.info("event=wait failures=%s", state["failures"])
         return
-    # Rollback only to a manager-generated, healthy, same-country snapshot.
-    if (state["pending"] == wanted and state["pending_kind"] == "candidate"
-            and now - state["pending_since"] >= PENDING_GRACE
-            and state["good_country"] == country and state["good"] != wanted):
-        good = STATE / "last-good.ovpn"
-        if good.exists():
-            previous = read_config(good)
-            if digest(previous) == state["good"] and health(time.time(), wanted) == "unhealthy":
-                if read_config(CONFIG) != raw:
-                    return
-                state.update(pending=state["good"], pending_kind="rollback",
-                             pending_since=now, pending_country=country, failures=0,
-                             last_attempt=now)
-                save(state)
-                atomic(CONFIG, previous)
-                log.warning("event=rollback_to_previous_verified_config reason=candidate_unhealthy previous_hash=%s next_hash=%s",
-                            wanted, digest(previous))
-                return
+    # Give a newly loaded candidate time to authenticate. Do not blindly
+    # restore last-good: it may be the same dead relay we just escaped.
+    if (state["pending"] == wanted
+            and now - state["pending_since"] < PENDING_GRACE):
+        log.info("event=wait candidate_grace")
+        return
     if now - state["last_attempt"] < COOLDOWN:
         log.info("event=wait cooldown")
         return
@@ -246,6 +294,7 @@ def tick(country, state, now):
     # Old state keyed attempts by IP. Preserve the cooldown, but track new
     # attempts by exact endpoint so a relay's other published port can work.
     excluded = {k for k in state["recent"] if ":" in k}
+    active = None
     remote = re.search(rb"(?m)^\s*remote\s+([0-9.]+)\s", raw)
     if remote:
         try:
@@ -259,26 +308,46 @@ def tick(country, state, now):
     def endpoint_allowed(ep):
         return ep not in excluded and ep.split(":")[0] not in excluded
 
+    cached = read_cache(country, now)
     try:
-        options = [(ep, cfg) for ep, cfg in candidates(fetch_catalog(), country, set())
-                   if endpoint_allowed(ep)]
-        log.info("event=catalog_result source=csv country=%s eligible=%s", country, len(options))
+        fresh = candidates(fetch_catalog(), country, set())
+        update_cache(country, now, fresh, cached)
+        options = [(ep, cfg) for ep, cfg in fresh if endpoint_allowed(ep)]
+        log.info("event=catalog_result source=csv country=%s eligible=%s valid=%s excluded=%s",
+                 country, len(options), len(fresh), len(fresh) - len(options))
     except (OSError, ValueError, KeyError, http.client.HTTPException) as exc:
-        options = []
+        fresh, options = [], []
         log.warning("event=catalog_failed source=csv error_type=%s", type(exc).__name__)
+
+    # Prefer current catalog entries, then official HTML, then still-valid
+    # cache entries. Recheck TCP and apply the exact same endpoint cooldowns.
+    seen = {ep for ep, _ in fresh}
+    sources = {ep: "csv" for ep, _ in options}
 
     def fallback():
         if country == "VN" and os.getenv("VPN_MANAGER_WEB_FALLBACK", "true").lower() == "true":
             log.info("event=catalog_fallback source=official_web")
-            skip = excluded | {ep for ep, _ in options} | set(state["probe_failures"])
+            skip = excluded | seen | set(state["probe_failures"])
             offset = state["web_offset"]
             state["web_offset"] = (offset + MAX_DOWNLOADS) % 1000000
             save(state)
-            yield from ((ep, cfg) for ep, cfg in web_candidates(country, skip, offset)
-                        if endpoint_allowed(ep) and ep not in skip)
-    # Lazy fallback: no HTML request if the CSV yielded a suitable candidate.
-    # The total TCP preflight budget is shared across both sources.
-    chosen = choose_reachable(itertools.chain(options, fallback()), state, now)
+            for ep, cfg in web_candidates(country, skip, offset):
+                if endpoint_allowed(ep) and ep not in skip and ep not in seen:
+                    seen.add(ep)
+                    sources[ep] = "official_web"
+                    yield ep, cfg
+
+    def cached_options():
+        options = [(ep, cfg) for ep, (_, cfg) in cached.items()
+                   if endpoint_allowed(ep) and ep not in seen]
+        log.info("event=catalog_result source=cache country=%s valid=%s eligible=%s",
+                 country, len(cached), len(options))
+        for ep, cfg in options:
+            sources[ep] = "cache"
+            yield ep, cfg
+
+    # Lazy HTML/cache fallback and a shared bounded TCP preflight budget.
+    chosen = choose_reachable(itertools.chain(options, fallback(), cached_options()), state, now)
     if chosen is None:
         log.warning("event=no_reachable_relay country=%s", country)
         return
@@ -288,7 +357,11 @@ def tick(country, state, now):
         return
     applied_at = time.time()
     failures = state["failures"]
-    source = "csv" if any(ep == endpoint for ep, _ in options) else "official_web"
+    source = sources[endpoint]
+    # Refresh the cooldown of the failed active endpoint at replacement,
+    # even if it was last selected/verified hours ago.
+    if active:
+        state["recent"][active] = applied_at
     state["recent"][endpoint] = applied_at
     state.update(pending=digest(config), pending_since=applied_at,
                  pending_kind="candidate", pending_country=country, failures=0,
@@ -315,7 +388,10 @@ def main():
         with (STATE / "lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             bootstrap()
-            log.info("event=manager_ready enabled=%s country=%s web_fallback=%s", enabled, country, web_enabled)
+            log.info("event=manager_ready enabled=%s country=%s web_fallback=%s interval=%s "
+                     "cooldown=%s catalog_interval=%s candidate_grace=%s max_tcp_probes=%s",
+                     enabled, country, web_enabled, INTERVAL, COOLDOWN, CATALOG_INTERVAL,
+                     PENDING_GRACE, MAX_TCP_PROBES)
             while True:
                 if enabled == "true":
                     try:

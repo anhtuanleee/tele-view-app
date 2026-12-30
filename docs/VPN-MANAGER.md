@@ -63,7 +63,7 @@ Telegram Bot --> teleview-proxy --> vpngate (Gluetun + supervisor)
   45 giây khi khởi động. Khi config thay đổi, supervisor dừng Gluetun và
   thoát container; Docker restart policy `unless-stopped` khởi động lại
   gateway. Không gọi Docker API; healthcheck gốc của image còn nguyên.
-- Manager kiểm tra marker mỗi 30 giây. Chỉ marker mới (<=30 giây) và đúng
+- Manager kiểm tra marker mỗi 15 giây. Chỉ marker mới (<=30 giây) và đúng
   hash snapshot mới được dùng. Ba lần unhealthy liên tiếp mới gọi catalog.
   Marker stale, stopped, starting hoặc sai hash thì không thay config.
 - Chỉ chọn public IPv4 trong country được cấu hình, ưu tiên Score/Uptime,
@@ -72,15 +72,22 @@ Telegram Bot --> teleview-proxy --> vpngate (Gluetun + supervisor)
   hạn. Cấu hình từ catalog được tái tạo theo allowlist; TLS server verification
   và TLS >=1.2 bắt buộc. Không chấp nhận script/plugin/đường dẫn tùy ý.
   CA do relay công bố không đảm bảo relay đáng tin cậy.
-- Cooldown 3 phút giữa lần thay config thực tế, kể cả khi khởi động lại.
-  Tra lại catalog tối thiểu cách nhau 2 phút; catalog rỗng/lỗi không làm
-  reset cooldown đổi config. Với relay TCP, thử kết nối trực tiếp tối đa 3
+- Cooldown 90 giây giữa lần thay config thực tế, kể cả khi khởi động lại.
+  Tra lại catalog tối thiểu cách nhau 60 giây; catalog rỗng/lỗi không làm
+  reset cooldown đổi config. Với relay TCP, thử kết nối trực tiếp tối đa 15
   endpoint mỗi lượt, timeout 3 giây/lần; bỏ qua TCP unreachable 5 phút,
   không ghi config hay restart gateway vì probe thất bại. UDP không thể
   xác nhận bằng TCP probe nên vẫn thử tunnel thông thường. TCP OK không
-  bảo đảm TLS hay VPN healthy; không thay đổi yêu cầu xác minh chứng chỉ. Nếu candidate chưa
-  healthy sau grace 180 giây và đủ ba lỗi, có thể rollback về config manager
-  đã xác nhận healthy cùng country. Không tự downgrade về seed chưa kiểm tra.
+  bảo đảm TLS hay VPN healthy; không thay đổi yêu cầu xác minh chứng chỉ.
+  Candidate có grace tối thiểu 120 giây kể từ lúc áp dụng và đủ ba lỗi mới
+  được thay tiếp. Không tự rollback về last-good vì relay đó có thể vừa mất
+  kết nối. Giữ nguyên backup last-good; khi thay config, endpoint đang lỗi
+  được cập nhật cooldown 15 phút để tránh quay lại quá sớm.
+- Khi CSV không có candidate dùng được và web fallback không tìm được relay,
+  thử cache CSV tối đa 16 config, TTL 30 phút kể từ lúc nhìn thấy trong CSV.
+  Cache lưu atomic trong vpn-state (0600), chỉ dùng cùng country và kiểm tra
+  lại allowlist/TLS, endpoint cooldown và TCP preflight. Cache không chứng minh
+  relay còn online; không dùng config hết hạn hay sửa giao thức/cổng.
 - Nếu Gluetun process thoát ngay vì config lỗi, supervisor vẫn báo unhealthy
   để manager có thể thay candidate; không còn proxy phục vụ. Nếu toàn bộ
   container bị dừng, marker hết hạn và manager không can thiệp.
@@ -115,8 +122,11 @@ manager tiếp tục chính sách failover thông thường; không bỏ xác mi
 | no_eligible_relay | Không có relay đạt yêu cầu |
 | tcp_relay_unreachable | TCP connect thất bại; không thay cấu hình |
 | no_reachable_relay | Không có candidate qua sàng lọc TCP trong lượt này |
-| wait catalog_cooldown | Chờ tra lại catalog (2 phút) |
-| rollback_to_previous_verified_config | Đã yêu cầu gateway chạy config tốt trước đó |
+| wait catalog_cooldown | Chờ tra lại catalog (60 giây) |
+| wait candidate_grace | Chờ candidate có thời gian kết nối (120 giây) |
+| catalog_csv_summary | Tổng số dòng, đúng country, bị từ chối, bị loại, hợp lệ |
+| catalog_web_summary | Số dòng có link, đúng country và endpoint parser nhận diện |
+| catalog_result source=cache | Số config cache còn hợp lệ / đủ điều kiện |
 | defer | Health chưa sẵn sàng, stale hoặc đang restart |
 | manager_start_failed / manager_deferred | Kiểm tra quyền seed/volume, kết nối/catalog |
 
@@ -159,7 +169,7 @@ có thể tra thêm trang chính thức `https://www.vpngate.net/en/`.
   VPN Gate; không đi theo redirect hoặc URL nguồn ngoài.
 - Mỗi lượt tải tối đa 3 cấu hình công bố, xoay vị trí bắt đầu ở các lượt sau
   để không kẹt mãi ở những file đầu không hợp lệ. Tổng TCP probe giữa hai
-  nguồn vẫn tối đa 3. Không đoán cổng và không sửa TCP thành UDP.
+  nguồn và cache vẫn tối đa 15. Không đoán cổng và không sửa TCP thành UDP.
 - File tải về phải trùng IP, cổng, giao thức đã công bố và vượt qua bộ lọc
   hiện có (TLS server, TLS >= 1.2, không script/plugin). Không dùng thông tin
   đăng nhập khác, không cần gia hạn tài khoản. Không tự chuyển sang nước khác.
@@ -181,7 +191,14 @@ sudo docker logs --tail 100 tele-view-app-vpn-getway-xdvsbt-vpn-manager-1
 sudo docker ps --filter name=tele-view-app-vpn-getway-xdvsbt --format 'table {{.Names}}\t{{.Status}}'
 ```
 
-- `event=catalog_result source=csv country=VN eligible=N`: CSV được đọc.
+- `event=catalog_csv_summary ... total=N matching=M invalid=K`: phân biệt CSV
+  không có relay đúng country với config bị bộ lọc loại.
+- `event=catalog_result source=csv ... eligible=M valid=N excluded=K`: CSV
+  được đọc, số config hợp lệ trước/sau loại endpoint.
+- `event=catalog_web_summary ... linked_rows=N matching=M published=K`: số
+  dòng parser nhận diện, giúp chẩn đoán khi web không có endpoint.
+- `event=catalog_result source=cache ...`: số relay cache còn phù hợp; cache
+  chỉ là dữ liệu đã được kiểm tra cú pháp, không phải VPN đã xác minh healthy.
 - `event=catalog_fallback source=official_web`: chuyển sang trang chính thức.
 - `event=catalog_result source=official_web ... published=N eligible=M`:
   số endpoint công bố và số endpoint đủ điều kiện trước khi tải file.
