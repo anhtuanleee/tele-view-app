@@ -124,3 +124,17 @@ class TikTokProxyTests(unittest.TestCase):
                 self.assertIn("route=vpn", output)
                 self.assertNotIn("secret", output)
                 self.assertNotIn("vpngate:8888", output)
+
+
+    def test_reddit_final_auth_retains_unambiguous_403_warning(self):
+        cfg = self.config(REDDIT_DIRECT_SG_ENABLED="true", MIN_FREE_MB="128")
+        url = "https://www.reddit.com/r/test/comments/abc123/"
+        with patch("tele_view.video.yt_dlp.YoutubeDL") as factory:
+            def fail(*args, **kwargs):
+                factory.call_args.args[0]["logger"].warning("[reddit] HTTP Error 403")
+                raise yt_dlp.utils.DownloadError("Account authentication is required")
+            factory.return_value.__enter__.return_value.extract_info.side_effect = fail
+            with self.assertRaises(VideoError) as caught:
+                download(url, cfg, self.path)
+        self.assertEqual(caught.exception.code, "reddit_auth_required")
+        self.assertEqual(caught.exception.http_status, 403)
