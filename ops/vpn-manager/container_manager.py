@@ -44,19 +44,23 @@ def read_config(path):
     return raw
 
 
-def bootstrap():
-    """Seed an empty named volume from the existing administrator-provided file."""
+def bootstrap(*, auto=False):
+    """Preserve existing config; in explicit auto mode wait for catalog bootstrap."""
     for path in (CONFIG.parent, STATE):
         secure_path(path, directory=True)
         path.chmod(0o700)
-    if CONFIG.exists():
+    if CONFIG.exists() or CONFIG.is_symlink():
         read_config(CONFIG)
-        return
+        return True
+    if auto:
+        log.info("event=bootstrap_waiting_for_catalog")
+        return False
     raw = read_config(SEED)
     if not (STATE / "original.ovpn").exists():
         atomic(STATE / "original.ovpn", raw)
     atomic(CONFIG, raw)
     log.info("event=seed_initialized")
+    return True
 
 
 def health(now, wanted):
@@ -239,6 +243,97 @@ def choose_reachable(options, state, now):
     return None
 
 
+def select_relay(country, state, now, excluded):
+    """Shared exact-country discovery for bootstrap and recovery."""
+    def endpoint_allowed(ep):
+        return ep not in excluded and ep.split(":")[0] not in excluded
+
+    cached = read_cache(country, now)
+    try:
+        fresh = candidates(fetch_catalog(), country, set())
+        update_cache(country, now, fresh, cached)
+        options = [(ep, cfg) for ep, cfg in fresh if endpoint_allowed(ep)]
+        log.info("event=catalog_result source=csv country=%s eligible=%s valid=%s excluded=%s",
+                 country, len(options), len(fresh), len(fresh) - len(options))
+    except (OSError, ValueError, KeyError, http.client.HTTPException) as exc:
+        fresh, options = [], []
+        log.warning("event=catalog_failed source=csv error_type=%s", type(exc).__name__)
+
+    # Prefer current catalog entries, then official HTML, then still-valid
+    # cache entries. Recheck TCP and apply the exact same endpoint cooldowns.
+    seen = {ep for ep, _ in fresh}
+    sources = {ep: "csv" for ep, _ in options}
+
+    def fallback():
+        if country in {"VN", "SG"} and os.getenv("VPN_MANAGER_WEB_FALLBACK", "true").lower() == "true":
+            log.info("event=catalog_fallback source=official_web")
+            skip = excluded | seen | set(state["probe_failures"])
+            offset = state["web_offset"]
+            state["web_offset"] = (offset + MAX_DOWNLOADS) % 1000000
+            save(state)
+            for ep, cfg in web_candidates(country, skip, offset):
+                if endpoint_allowed(ep) and ep not in skip and ep not in seen:
+                    seen.add(ep)
+                    sources[ep] = "official_web"
+                    yield ep, cfg
+
+    def cached_options():
+        options = [(ep, cfg) for ep, (_, cfg) in cached.items()
+                   if endpoint_allowed(ep) and ep not in seen]
+        log.info("event=catalog_result source=cache country=%s valid=%s eligible=%s",
+                 country, len(cached), len(options))
+        for ep, cfg in options:
+            sources[ep] = "cache"
+            yield ep, cfg
+
+    # Lazy HTML/cache fallback and a shared bounded TCP preflight budget.
+    chosen = choose_reachable(itertools.chain(options, fallback(), cached_options()), state, now)
+    if chosen is None:
+        log.warning("event=no_reachable_relay country=%s", country)
+        return None
+    endpoint, config = chosen
+    return endpoint, config, sources[endpoint]
+
+
+def bootstrap_catalog(country, state, now):
+    """Initialize an empty volume without accepting an arbitrary external seed.
+
+    Persist the same catalog/probe cooldowns and pending journal as recovery.
+    No config means the gateway supervisor waits without starting the proxy.
+    """
+    if CONFIG.exists() or CONFIG.is_symlink():
+        read_config(CONFIG)
+        return True
+    if now - state["last_catalog"] < CATALOG_INTERVAL:
+        log.info("event=wait bootstrap_catalog_cooldown country=%s", country)
+        return False
+    state["last_catalog"] = now
+    state["recent"] = {ep: ts for ep, ts in state["recent"].items()
+                       if now - ts < RETRY_ENDPOINT}
+    state["probe_failures"] = {ep: ts for ep, ts in state["probe_failures"].items()
+                               if now - ts < PROBE_RETRY}
+    save(state)
+    chosen = select_relay(country, state, now, set(state["recent"]))
+    if chosen is None:
+        log.warning("event=bootstrap_no_relay country=%s", country)
+        return False
+    endpoint, config, source = chosen
+    # Do not overwrite a config installed while the catalog request was running.
+    if CONFIG.exists() or CONFIG.is_symlink():
+        read_config(CONFIG)
+        return True
+    applied_at = time.time()
+    state["recent"][endpoint] = applied_at
+    state.update(pending=digest(config), pending_since=applied_at,
+                 pending_kind="candidate", pending_country=country, failures=0,
+                 last_attempt=applied_at)
+    save(state)
+    atomic(CONFIG, config)
+    log.info("event=bootstrap_candidate country=%s endpoint=%s source=%s config_hash=%s",
+             country, endpoint, source, digest(config))
+    return True
+
+
 def tick(country, state, now):
     raw = read_config(CONFIG)
     if migrate_pending_protocol(state, raw, now):
@@ -305,59 +400,15 @@ def tick(country, state, now):
             # replace it with an ambiguous configuration for the same IP.
             excluded.add(remote[1].decode("ascii"))
 
-    def endpoint_allowed(ep):
-        return ep not in excluded and ep.split(":")[0] not in excluded
-
-    cached = read_cache(country, now)
-    try:
-        fresh = candidates(fetch_catalog(), country, set())
-        update_cache(country, now, fresh, cached)
-        options = [(ep, cfg) for ep, cfg in fresh if endpoint_allowed(ep)]
-        log.info("event=catalog_result source=csv country=%s eligible=%s valid=%s excluded=%s",
-                 country, len(options), len(fresh), len(fresh) - len(options))
-    except (OSError, ValueError, KeyError, http.client.HTTPException) as exc:
-        fresh, options = [], []
-        log.warning("event=catalog_failed source=csv error_type=%s", type(exc).__name__)
-
-    # Prefer current catalog entries, then official HTML, then still-valid
-    # cache entries. Recheck TCP and apply the exact same endpoint cooldowns.
-    seen = {ep for ep, _ in fresh}
-    sources = {ep: "csv" for ep, _ in options}
-
-    def fallback():
-        if country in {"VN", "SG"} and os.getenv("VPN_MANAGER_WEB_FALLBACK", "true").lower() == "true":
-            log.info("event=catalog_fallback source=official_web")
-            skip = excluded | seen | set(state["probe_failures"])
-            offset = state["web_offset"]
-            state["web_offset"] = (offset + MAX_DOWNLOADS) % 1000000
-            save(state)
-            for ep, cfg in web_candidates(country, skip, offset):
-                if endpoint_allowed(ep) and ep not in skip and ep not in seen:
-                    seen.add(ep)
-                    sources[ep] = "official_web"
-                    yield ep, cfg
-
-    def cached_options():
-        options = [(ep, cfg) for ep, (_, cfg) in cached.items()
-                   if endpoint_allowed(ep) and ep not in seen]
-        log.info("event=catalog_result source=cache country=%s valid=%s eligible=%s",
-                 country, len(cached), len(options))
-        for ep, cfg in options:
-            sources[ep] = "cache"
-            yield ep, cfg
-
-    # Lazy HTML/cache fallback and a shared bounded TCP preflight budget.
-    chosen = choose_reachable(itertools.chain(options, fallback(), cached_options()), state, now)
+    chosen = select_relay(country, state, now, excluded)
     if chosen is None:
-        log.warning("event=no_reachable_relay country=%s", country)
         return
-    endpoint, config = chosen
+    endpoint, config, source = chosen
     if health(time.time(), wanted) != "unhealthy" or read_config(CONFIG) != raw:
         log.info("event=defer configuration_or_health_changed")
         return
     applied_at = time.time()
     failures = state["failures"]
-    source = sources[endpoint]
     # Refresh the cooldown of the failed active endpoint at replacement,
     # even if it was last selected/verified hours ago.
     if active:
@@ -379,23 +430,27 @@ def main():
     country = os.getenv("VPN_MANAGER_COUNTRY", "VN")
     enabled = os.getenv("VPN_MANAGER_ENABLED", "true").lower()
     web_enabled = os.getenv("VPN_MANAGER_WEB_FALLBACK", "true").lower()
+    auto_bootstrap = os.getenv("VPN_MANAGER_AUTO_BOOTSTRAP", "false").lower()
     if (not re.fullmatch(r"[A-Z]{2}", country) or enabled not in {"true", "false"}
-            or web_enabled not in {"true", "false"}):
+            or web_enabled not in {"true", "false"} or auto_bootstrap not in {"true", "false"}):
         log.error("event=invalid_environment")
         return 2
     try:
         secure_path(STATE, directory=True)
         with (STATE / "lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            bootstrap()
-            log.info("event=manager_ready enabled=%s country=%s web_fallback=%s interval=%s "
+            ready = bootstrap(auto=(auto_bootstrap == "true"))
+            log.info("event=manager_ready enabled=%s country=%s web_fallback=%s auto_bootstrap=%s interval=%s "
                      "cooldown=%s catalog_interval=%s candidate_grace=%s max_tcp_probes=%s",
-                     enabled, country, web_enabled, INTERVAL, COOLDOWN, CATALOG_INTERVAL,
+                     enabled, country, web_enabled, auto_bootstrap, INTERVAL, COOLDOWN, CATALOG_INTERVAL,
                      PENDING_GRACE, MAX_TCP_PROBES)
             while True:
                 if enabled == "true":
                     try:
-                        tick(country, load(), time.time())
+                        if ready:
+                            tick(country, load(), time.time())
+                        else:
+                            ready = bootstrap_catalog(country, load(), time.time())
                     except Exception as exc:
                         log.warning("event=manager_deferred error_type=%s", type(exc).__name__)
                 time.sleep(INTERVAL)

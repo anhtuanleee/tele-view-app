@@ -94,22 +94,17 @@ sudo docker network inspect teleview-proxy --format '{{range .Containers}}{{prin
 ### 3b. Thêm gateway Singapore cho Reddit
 
 Giữ nguyên app VN và xác nhận VPN_MANAGER_COUNTRY=VN. App SG là app Compose
-**khác**, không đổi country của app VN theo từng link. Tạo
-`/etc/teleview/vpngate-sg/custom.ovpn` từ cấu hình Singapore hợp lệ đã được
-quản trị viên kiểm tra; không sao chép seed VN và không commit credential.
-
-```bash
-sudo install -d -m 700 /etc/teleview/vpngate-sg
-# Sau khi đã đặt file OpenVPN Singapore hợp lệ:
-sudo chmod 600 /etc/teleview/vpngate-sg/custom.ovpn
-sudo test -s /etc/teleview/vpngate-sg/custom.ovpn && echo "SG seed OK"
-```
+**khác**, không đổi country của app VN theo từng link.
 
 Tạo app Compose riêng `teleview-vpn-sg` với path
 `./compose.vpn-gate.sg.yml`. Dùng cùng network `teleview-proxy` đã tạo;
 không thêm domain/public port. SG manager dùng country SG cố định,
-volume và alias riêng. Deploy và kiểm tra log Gluetun có IP Singapore.
-Nếu không có seed/relay Singapore hoạt động, chưa bật REDDIT_PROXY_ENABLED.
+volume và alias riêng. Không cần file seed trên host: manager tự tìm cấu hình
+SG từ catalog VPN Gate chính thức khi volume trống. Nếu chưa có relay phù hợp,
+gateway chờ, không mở proxy, manager thử lại theo cooldown. Log khởi tạo:
+`bootstrap_waiting_for_catalog`, `bootstrap_no_relay` hoặc `bootstrap_candidate`.
+Giữ nguyên named volumes khi deploy lại. Kiểm tra log Gluetun và IP Singapore
+trước khi bật REDDIT_PROXY_ENABLED. Không fallback sang VN hoặc đường trực tiếp.
 Manager tự phục hồi theo catalog SG khi tunnel unhealthy nhưng không tự
 đổi relay chỉ vì nội dung bị từ chối hoặc sai GeoIP trong lúc tunnel vẫn healthy.
 
