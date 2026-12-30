@@ -11,7 +11,7 @@ from urllib.parse import urlparse
 
 import yt_dlp
 
-from .config import Config
+from .config import Config, platform_proxy
 from .links import classify, is_youtube, normalize_url
 from .limits import reject_info
 from .media_errors import (VideoError, REDDIT_GATE_CODES, explain_error as _explain,
@@ -91,15 +91,15 @@ class _YdlLogger:
     info = error = debug
 
 
-def download_route(cfg: Config, url: str) -> str:
-    if cfg.tiktok_proxy and classify(url) == "tiktok":
+def download_route(cfg: Config, url: str, platform: str | None = None) -> str:
+    if platform_proxy(cfg, platform or classify(url)):
         return "vpn"
     if cfg.youtube_proxy and is_youtube(url):
         return "youtube_proxy"
     return "direct"
 
 
-def _ydl_opts(cfg: Config, workdir: Path, url: str) -> dict:
+def _ydl_opts(cfg: Config, workdir: Path, url: str, platform: str | None = None) -> dict:
     opts = {
         # bytes-capped: direct CDN links (e.g. from tikwm) get their whole query string as the id,
         # which overflows the 255-byte file name limit
@@ -112,7 +112,7 @@ def _ydl_opts(cfg: Config, workdir: Path, url: str) -> dict:
         "playlist_items": "1",
         "quiet": True,
         "noprogress": True,
-        "logger": _YdlLogger(classify(url)),
+        "logger": _YdlLogger(platform or classify(url)),
         "socket_timeout": 15,
         "retries": 1,
         "fragment_retries": 1,
@@ -125,10 +125,10 @@ def _ydl_opts(cfg: Config, workdir: Path, url: str) -> dict:
         opts["format"] = SHORTS_FORMAT
         # H.264/AAC are preferred before expensive AV1/VP9 transcoding.
         opts["format_sort"] = ["res:720", "vcodec:h264", "acodec:aac", "ext:mp4:m4a"]
-    route = download_route(cfg, url)
+    route = download_route(cfg, url, platform)
     # Never send stored user sessions over a volunteer VPN gateway.
     if route == "vpn":
-        opts["proxy"] = cfg.tiktok_proxy
+        opts["proxy"] = platform_proxy(cfg, platform or classify(url))
         opts["socket_timeout"] = cfg.proxy_timeout_seconds
         opts["retries"] = 0
         opts["fragment_retries"] = 0
@@ -288,11 +288,11 @@ def _downloaded_source(info: dict, workdir: Path) -> Path:
     raise VideoError("Không lấy được file video.", code="missing_download")
 
 
-def download(url: str, cfg: Config, workdir: Path) -> Video:
-    """Blocking: run via asyncio.to_thread."""
-    platform = classify(url) or "direct_media"
+def download(url: str, cfg: Config, workdir: Path, *, origin: str | None = None) -> Video:
+    """Blocking download, with origin retained for validated adapter CDN URLs."""
+    platform = origin or classify(url) or "direct_media"
     started = time.monotonic()
-    route = download_route(cfg, url)
+    route = download_route(cfg, url, platform)
     log.info("event=extract.start job=%s platform=%s route=%s input_kind=%s max_duration_s=%d",
              job_id.get(), platform, route, url_kind(url), cfg.max_video_seconds)
     if platform == "youtube":
@@ -327,7 +327,7 @@ def download(url: str, cfg: Config, workdir: Path) -> Video:
         if shutil.disk_usage(workdir).free < cfg.min_free_mb * 1024 * 1024:
             raise yt_dlp.utils.DownloadError("TeleView_limit: disk_space")
 
-    opts = _ydl_opts(cfg, workdir, url)
+    opts = _ydl_opts(cfg, workdir, url, platform)
     opts.update(match_filter=match_filter, progress_hooks=[progress])
     try:
         with yt_dlp.YoutubeDL(opts) as ydl:

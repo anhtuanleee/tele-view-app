@@ -10,23 +10,21 @@ cookie tài khoản, dữ liệu nhạy cảm, Telegram token hay traffic của 
 
 ```text
 Telegram API <---- VPS direct ---- bot
-                                 |  TikTok video (opt-in)
+                                 |  TikTok / Reddit (opt-in)
                                  v
     default network        teleview-proxy (bridge riêng)
-      bgutil-provider          | http://vpngate:8888
-                               v
-                         Gluetun + OpenVPN -> VPN
+      bgutil-provider          | http://vpngate:8888     -> VN
+                               | http://vpngate-sg:8888  -> SG
 ```
 
-- Tạo **hai Compose app** (bot và VPN Gateway); VPN Gateway có hai service
-  `vpngate` và `vpn-manager`. Không thêm public port/domain cho gateway.
+- Tạo các Compose app riêng: bot, gateway VN (`vpngate` và `vpn-manager`),
+  gateway SG tùy chọn (`vpngate-sg` và `vpn-manager-sg`). Không thêm public port/domain cho gateway.
 - Bot giữ 1 job, 1.25 CPU, 1 GiB RAM; bgutil giữ 0.5 CPU, 512 MiB.
-- Gateway giới hạn 0.5 CPU, 256 MiB RAM; manager giới hạn 0.2 CPU, 128 MiB RAM.
+- Mỗi gateway giới hạn 0.5 CPU, 256 MiB RAM; mỗi manager giới hạn 0.2 CPU, 128 MiB RAM. Thêm SG tăng tổng hạn mức 0.7 CPU / 384 MiB, không phải mức sử dụng thực tế.
 - Vẫn tối đa 15 phút, không livestream, giới hạn file gửi Telegram 49 MiB,
   không cache video vào DB. File tạm được dọn theo job.
-- Chỉ video TikTok đi qua proxy; album CDN, preview, dịch, API Telegram và
-  các nền tảng khác giữ route hiện tại. Không gửi cookie đã cấu hình qua proxy.
-- Nếu proxied video bị từ chối hoặc VPN hỏng, bot không chuyển route tự động.
+- TikTok sử dụng VN và Reddit sử dụng SG nếu bật proxy tương ứng. Video, metadata và CDN ảnh/video thuộc adapter đó dùng gateway đã chọn; ảnh proxy JPEG/PNG được tải về rồi upload Telegram. Dịch, API Telegram và các nền tảng khác giữ route hiện tại. Không gửi cookie đã cấu hình qua proxy.
+- Nếu proxied video bị từ chối hoặc VPN hỏng, bot không chuyển route tự động. Trước mỗi job có truy cập mạng qua gateway, bot kiểm tra GeoIP qua Cloudflare trace; sai quốc gia hoặc không xác minh được sẽ trả lỗi proxy_unavailable, không đi direct. Kiểm tra chỉ tại thời điểm bắt đầu job, không bảo đảm tunnel không đổi giữa chừng. Nếu nguồn là adapter bên thứ ba TikWM, IP phía dịch vụ đó không do bot kiểm soát.
   Gluetun thử khôi phục kết nối cùng cấu hình; [VPN Manager](VPN-MANAGER.md)
   trong cùng Compose app tự phục hồi khi tunnel mất kết nối. Không xoay VPN vì lỗi nội dung.
 
@@ -93,6 +91,28 @@ sudo docker ps --filter label=com.docker.compose.service=vpngate \
 sudo docker network inspect teleview-proxy --format '{{range .Containers}}{{println .Name}}{{end}}'
 ```
 
+### 3b. Thêm gateway Singapore cho Reddit
+
+Giữ nguyên app VN và xác nhận VPN_MANAGER_COUNTRY=VN. App SG là app Compose
+**khác**, không đổi country của app VN theo từng link. Tạo
+`/etc/teleview/vpngate-sg/custom.ovpn` từ cấu hình Singapore hợp lệ đã được
+quản trị viên kiểm tra; không sao chép seed VN và không commit credential.
+
+```bash
+sudo install -d -m 700 /etc/teleview/vpngate-sg
+# Sau khi đã đặt file OpenVPN Singapore hợp lệ:
+sudo chmod 600 /etc/teleview/vpngate-sg/custom.ovpn
+sudo test -s /etc/teleview/vpngate-sg/custom.ovpn && echo "SG seed OK"
+```
+
+Tạo app Compose riêng `teleview-vpn-sg` với path
+`./compose.vpn-gate.sg.yml`. Dùng cùng network `teleview-proxy` đã tạo;
+không thêm domain/public port. SG manager dùng country SG cố định,
+volume và alias riêng. Deploy và kiểm tra log Gluetun có IP Singapore.
+Nếu không có seed/relay Singapore hoạt động, chưa bật REDDIT_PROXY_ENABLED.
+Manager tự phục hồi theo catalog SG khi tunnel unhealthy nhưng không tự
+đổi relay chỉ vì nội dung bị từ chối hoặc sai GeoIP trong lúc tunnel vẫn healthy.
+
 ## 4. Chuyển bot hiện tại sang cấu hình VPN
 
 Không tạo bot thứ hai dùng cùng token. Trong service telegram-bot **hiện tại**,
@@ -102,13 +122,16 @@ từ `./compose.dokploy.yml` thành `./compose.dokploy.vpn.yml`. Thêm vào Envi
 ```dotenv
 TIKTOK_PROXY_ENABLED=true
 TIKTOK_PROXY=http://vpngate:8888
+# Bật sau khi SG gateway healthy và egress được kiểm tra:
+REDDIT_PROXY_ENABLED=true
+REDDIT_PROXY=http://vpngate-sg:8888
 PROXY_TIMEOUT_SECONDS=15
 # Khuyến nghị giới hạn các chat được dùng VPN (không giới hạn các tính năng khác):
 # TIKTOK_PROXY_CHAT_IDS=123456789,-1001234567890
 ```
 
 Nếu chưa đặt TIKTOK_PROXY_CHAT_IDS, mọi chat đang được bot phục vụ đều dùng VPN
-cho video TikTok. Thay ID ví dụ bằng ID thật nếu khai báo. Chat ngoài danh sách
+cho TikTok. Reddit không dùng danh sách giới hạn chat riêng của TikTok. Thay ID ví dụ bằng ID thật nếu khai báo. Chat ngoài danh sách
 vẫn dùng route direct. Timeout là socket timeout cho request, không phải tổng
 thời gian tải video. Deadline riêng MEDIA_JOB_TIMEOUT_SECONDS (mặc định 1800 giây) áp dụng cho mỗi video tải và xử lý trong bot. Save rồi Deploy.
 
@@ -161,7 +184,7 @@ extractor URL, cookie hoặc proxy credential.
 | `tiktok_10231`, private, age, 403, 429 | Nền tảng chưa cung cấp nội dung; dừng request, mở link gốc |
 | VPN offline lâu | Xem log manager; chờ cooldown; kiểm tra TLS/candidate, không xoay endpoint liên tục |
 
-Rollback nhanh: đặt `TIKTOK_PROXY_ENABLED=false`, redeploy bot. Rollback hoàn toàn:
+Rollback nhanh: đặt `TIKTOK_PROXY_ENABLED=false` và/hoặc `REDDIT_PROXY_ENABLED=false`, redeploy bot (nền tảng tương ứng quay về direct). Rollback hoàn toàn:
 đổi compose path về `./compose.dokploy.yml`, redeploy **cùng app**, rồi Stop
 gateway trong Dokploy. Không xóa named volume bot; không reset Swarm; không cần
 mở TCP 8888 trong Oracle Security List.
@@ -170,3 +193,15 @@ Tài liệu: https://github.com/qdm12/gluetun-wiki/blob/main/setup/providers/cus
 https://github.com/qdm12/gluetun-wiki/blob/main/setup/options/http-proxy.md ,
 https://github.com/qdm12/gluetun-wiki/blob/main/setup/options/firewall.md ,
 https://docs.docker.com/reference/compose-file/services/#gw_priority .
+
+### Kiểm tra định tuyến theo nền tảng
+
+Gửi lần lượt link Reddit công khai và TikTok công khai; log bot phải có:
+
+```text
+event=gateway.route_verified ... platform=reddit country=SG
+event=gateway.route_verified ... platform=tiktok country=VN
+```
+
+Nếu gateway không đúng quốc gia, tìm `event=gateway.country_mismatch`; không
+chuyển sang gateway còn lại. Kiểm tra seed, catalog và log IP của đúng app.

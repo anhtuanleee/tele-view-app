@@ -73,7 +73,7 @@ async def run_worker(command, payload, timeout, *, env=None):
     return stdout
 
 
-async def download_isolated(url: str, cfg: Config, workdir: Path):
+async def download_isolated(url: str, cfg: Config, workdir: Path, *, origin: str | None = None):
     from .video import Video
 
     workdir = workdir.resolve()
@@ -81,7 +81,7 @@ async def download_isolated(url: str, cfg: Config, workdir: Path):
     # Chat scope has already been applied by the caller. The child needs
     # neither Telegram credentials nor the chat allowlist.
     config.update(bot_token="", data_dir=str(cfg.data_dir), allowed_chat_ids=[], tiktok_proxy_chat_ids=[])
-    payload = json.dumps({"url": url, "config": config, "workdir": str(workdir), "job": job_id.get()}).encode()
+    payload = json.dumps({"url": url, "config": config, "workdir": str(workdir), "job": job_id.get(), "origin": origin}).encode()
     env = dict(os.environ)
     env.pop("BOT_TOKEN", None)
     try:
@@ -118,7 +118,7 @@ def main():
                       allowed_chat_ids=frozenset(config["allowed_chat_ids"]),
                       tiktok_proxy_chat_ids=frozenset(config["tiktok_proxy_chat_ids"]))
         job_id.set(request["job"])
-        v = download(request["url"], Config(**config), Path(request["workdir"]))
+        v = download(request["url"], Config(**config), Path(request["workdir"]), origin=request.get("origin"))
         result = asdict(v)
         result.update(path=str(v.path), title=v.title[:5000], description=v.description[:5000], uploader=v.uploader[:512])
         response = {"video": result}

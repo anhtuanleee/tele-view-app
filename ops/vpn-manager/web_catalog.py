@@ -70,8 +70,9 @@ class RelayRows(HTMLParser):
 
 def published_endpoints(raw, country):
     # The existing CSV path works for all country codes. The HTML column
-    # uses human-readable names: only explicitly recognized VN rows qualify.
-    if country != "VN":
+    # uses human-readable names: only explicitly recognized country rows qualify.
+    names = {"VN": {"vietnam", "viet nam", "việt nam"}, "SG": {"singapore"}}.get(country)
+    if not names:
         return []
     parser = RelayRows()
     parser.feed(raw.decode("utf-8"))
@@ -80,9 +81,7 @@ def published_endpoints(raw, country):
     matching = 0
     for row in parser.rows:
         cells = row["cells"]
-        if len(cells) < 2 or " ".join(cells[0].lower().split()) not in {
-            "vietnam", "viet nam", "việt nam"
-        }:
+        if len(cells) < 2 or " ".join(cells[0].lower().split()) not in names:
             continue
         matching += 1
         addresses = set(re.findall(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])", cells[1]))
@@ -125,7 +124,7 @@ def published_endpoints(raw, country):
 
 
 def web_candidates(country, excluded, offset=0):
-    if country != "VN":
+    if country not in {"VN", "SG"}:
         return
     try:
         endpoints = published_endpoints(fetch(LIST_URL, MAX_HTML), country)

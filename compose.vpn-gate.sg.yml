@@ -1,0 +1,104 @@
+# Separate Dokploy Compose app: Singapore VPN gateway + recovery manager.
+services:
+  vpngate-sg:
+    build:
+      context: ./ops/vpn-manager
+      dockerfile: Dockerfile.gateway
+      args:
+        GLUETUN_IMAGE: "${GLUETUN_IMAGE:-qmcgaw/gluetun:v3}"
+    depends_on:
+      - vpn-manager-sg
+    stop_grace_period: 20s
+    restart: unless-stopped
+    init: true
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    environment:
+      VPN_SERVICE_PROVIDER: custom
+      VPN_TYPE: openvpn
+      OPENVPN_CUSTOM_CONFIG: /gluetun/custom.ovpn
+      OPENVPN_USER: "${OPENVPN_USER:-vpn}"
+      OPENVPN_PASSWORD: "${OPENVPN_PASSWORD:-vpn}"
+      HTTPPROXY: "on"
+      HTTPPROXY_LOG: "off"
+      HTTPPROXY_LISTENING_ADDRESS: ":8888"
+      FIREWALL: "on"
+      FIREWALL_INPUT_PORTS: "8888"
+      HEALTH_RESTART_VPN: "on"
+      HEALTH_SERVER_ADDRESS: "127.0.0.1:9999"
+    volumes:
+      - type: volume
+        source: vpn-sg-config
+        target: /managed-config
+        read_only: true
+      - type: volume
+        source: vpn-sg-health
+        target: /managed-health
+    networks:
+      proxy:
+        aliases:
+          - vpngate-sg
+    cpus: 0.5
+    mem_limit: 256m
+    mem_reservation: 64m
+    pids_limit: 128
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"
+  vpn-manager-sg:
+    build:
+      context: ./ops/vpn-manager
+      dockerfile: Dockerfile.manager
+    init: true
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      VPN_MANAGER_ENABLED: "${VPN_MANAGER_ENABLED:-true}"
+      VPN_MANAGER_COUNTRY: "SG"
+      VPN_MANAGER_WEB_FALLBACK: "${VPN_MANAGER_WEB_FALLBACK:-true}"
+    volumes:
+      - type: bind
+        source: /etc/teleview/vpngate-sg/custom.ovpn
+        target: /seed/custom.ovpn
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: volume
+        source: vpn-sg-config
+        target: /managed-config
+      - type: volume
+        source: vpn-sg-health
+        target: /managed-health
+        read_only: true
+      - type: volume
+        source: vpn-sg-state
+        target: /manager-state
+    networks:
+      - manager-egress
+    cpus: 0.2
+    mem_limit: 128m
+    mem_reservation: 32m
+    pids_limit: 64
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"
+volumes:
+  vpn-sg-config:
+  vpn-sg-health:
+  vpn-sg-state:
+networks:
+  manager-egress:
+    driver: bridge
+  proxy:
+    external: true
+    name: teleview-proxy

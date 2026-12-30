@@ -85,3 +85,11 @@ class JobSafetyTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(json.loads(response.text)["jobs"]["overdue_jobs"], 1)
         finally:
             job_id.reset(token)
+
+    async def test_reddit_photo_upload_uses_local_input_file(self):
+        self.app.cfg.reddit_proxy = "http://vpngate-sg:8888"
+        post = Post(media=[Media("photo", "https://i.redd.it/example.jpg")])
+        with patch("tele_view.download_photo", AsyncMock(return_value=Path(self.tmp.name) / "test.jpg")) as fetch:
+            await self.app.send_post(self.message, "https://www.reddit.com/r/test/comments/abc123/", "Reddit", post)
+        self.assertEqual(fetch.await_args.args[:3], ("reddit", "http://vpngate-sg:8888", post.media[0].url))
+        self.assertNotIsInstance(self.message.answer_photo.await_args.args[0], str)
