@@ -41,6 +41,7 @@ class Config:
     youtube_shorts_preview: bool = False
     tiktok_proxy: str | None = None
     tiktok_proxy_chat_ids: frozenset[int] = frozenset()
+    reddit_proxy: str | None = None
     proxy_timeout_seconds: int = 15
     media_job_timeout_seconds: int = 1800  # full isolated download + processing deadline
 
@@ -65,13 +66,18 @@ def env_int(name: str, default: int, minimum: int, maximum: int) -> int:
     return value
 
 
-def _tiktok_proxy() -> str | None:
-    enabled = os.getenv("TIKTOK_PROXY_ENABLED", "false").strip().lower()
+def platform_proxy(cfg: Config, kind: str | None) -> str | None:
+    return getattr(cfg, f"{kind}_proxy", None) if kind in ("reddit", "tiktok") else None
+
+
+def _platform_proxy(platform: str) -> str | None:
+    name = platform.upper() + "_PROXY"
+    enabled = os.getenv(name + "_ENABLED", "false").strip().lower()
     if enabled not in ("true", "false", "1", "0"):
-        raise SystemExit("TIKTOK_PROXY_ENABLED phải là true/false hoặc 1/0")
+        raise SystemExit(f"{name}_ENABLED phải là true/false hoặc 1/0")
     if enabled in ("false", "0"):
         return None
-    value = os.getenv("TIKTOK_PROXY", "")
+    value = os.getenv(name, "")
     try:
         url = urlsplit(value)
         if (not value or any(c.isspace() or ord(c) < 32 for c in value)
@@ -80,7 +86,7 @@ def _tiktok_proxy() -> str | None:
                 or url.path not in ("", "/") or url.query or url.fragment):
             raise ValueError
     except ValueError:
-        raise SystemExit("TIKTOK_PROXY cần địa chỉ HTTP nội bộ, vd http://vpngate:8888") from None
+        raise SystemExit(f"{name} cần địa chỉ HTTP nội bộ hợp lệ") from None
     return value
 
 
@@ -137,7 +143,8 @@ def load_config() -> Config:
         cache_ttl_seconds=env_int("CACHE_TTL_SECONDS", 0, 0, 86400),
         max_album_videos=env_int("MAX_ALBUM_VIDEOS", 2, 1, 10),
         youtube_shorts_preview=bool(env_int("YOUTUBE_SHORTS_PREVIEW", 0, 0, 1)),
-        tiktok_proxy=_tiktok_proxy(),
+        tiktok_proxy=_platform_proxy("tiktok"),
+        reddit_proxy=_platform_proxy("reddit"),
         tiktok_proxy_chat_ids=_proxy_chats(),
         proxy_timeout_seconds=env_int("PROXY_TIMEOUT_SECONDS", 15, 5, 60),
         media_job_timeout_seconds=env_int("MEDIA_JOB_TIMEOUT_SECONDS", 1800, 60, 7200),

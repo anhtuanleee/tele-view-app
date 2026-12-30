@@ -42,6 +42,18 @@ class TikTokProxyTests(unittest.TestCase):
         self.assertIn("cookiefile", opts)
         self.assertEqual(download_route(cfg, TT), "direct")
 
+    def test_country_specific_proxy_for_post_and_cdn(self):
+        cfg = self.config(REDDIT_PROXY_ENABLED="true", REDDIT_PROXY="http://vpngate-sg:8888")
+        for url, origin, proxy in (
+            ("https://www.reddit.com/r/test/comments/abc123/", None, "http://vpngate-sg:8888"),
+            ("https://v.redd.it/test/DASH_720.mp4", "reddit", "http://vpngate-sg:8888"),
+            ("https://www.tikwm.com/video.mp4", "tiktok", "http://vpngate:8888"),
+        ):
+            opts = _ydl_opts(cfg, self.path, url, origin)
+            self.assertEqual(opts["proxy"], proxy)
+            self.assertNotIn("cookiefile", opts)
+            self.assertNotIn("cookiesfrombrowser", opts)
+
     def test_proxy_only_tiktok_and_no_stored_cookies(self):
         cfg = self.config()
         for url in (TT, "https://www.tiktok.com/@test/video/123"):

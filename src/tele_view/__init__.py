@@ -26,7 +26,8 @@ from aiogram.types import (
 
 from . import facebook, preview, public_preview, threads, tiktok, tweet, video
 from .cache import Cache
-from .config import Config, load_config
+from .config import Config, load_config, platform_proxy
+from .gateway_route import verify_gateway, download_photo
 from .health import Health
 from .links import PLATFORM_LABELS, PREVIEW_ONLY, classify, expected_media, extract_urls
 from .post import Post
@@ -365,12 +366,15 @@ class TeleView:
             await self.send_public_preview(message, url, label, post)
             return
 
+        proxy = platform_proxy(self.cfg.for_chat(message.chat.id), kind)
+        if proxy:
+            await verify_gateway(kind, proxy)
         expect = expected_media(kind, url)
         # X, Threads and Facebook pages list everything a post holds, so read the post first unless the link
         # is plainly a video; photo links have nothing for yt-dlp either
         post_first = kind in ("x", "threads") or (kind == "facebook" and expect != "video") or expect == "photo"
         if post_first:
-            post = await self.fetch_post(kind, url)
+            post = await self.fetch_post(kind, url, proxy=proxy) if proxy else await self.fetch_post(kind, url)
             if post is not None:
                 await self.send_post(message, url, label, post)
                 return
@@ -428,7 +432,7 @@ class TeleView:
             # Never retry media for explicit access restrictions or resource limits.
             if not public_post_fallback(kind, e):
                 raise
-            post = await self.fetch_post(kind, url)
+            post = await self.fetch_post(kind, url, proxy=proxy) if proxy else await self.fetch_post(kind, url)
             if post is None:
                 raise
             log.info("event=post.fallback job=%s platform=%s reason=%s", job_id.get(), kind, e.code)
@@ -447,14 +451,14 @@ class TeleView:
             await self.send_post(message, url, label, Post(author=post.author, handle=post.handle,
                                  text=post.text, note=(post.note + "\nKhông tải được ảnh xem trước.").strip()))
 
-    async def fetch_post(self, kind: str, url: str) -> Post | None:
+    async def fetch_post(self, kind: str, url: str, *, proxy: str | None = None) -> Post | None:
         self._stage("metadata", 120)
         if kind == "x":
             return await tweet.fetch(url)
         if kind == "threads":
             return await threads.fetch(url)
         if kind == "tiktok":
-            return await tiktok.fetch(url)
+            return await tiktok.fetch(url, proxy=proxy)
         if kind == "facebook":
             post = await facebook.fetch(url)
             if post is None:
@@ -464,7 +468,7 @@ class TeleView:
                 post.media = og.media
             return post
         if kind in PREVIEW_PLATFORMS:
-            return await preview.fetch(url)
+            return await preview.fetch(url, proxy=proxy)
         return None
 
     async def send_video(
@@ -489,7 +493,7 @@ class TeleView:
         with tempfile.TemporaryDirectory(dir=self.cfg.data_dir) as tmp:
             cfg = self.cfg.for_chat(message.chat.id)
             self._stage("media", cfg.media_job_timeout_seconds)
-            v = await download_isolated(source or url, cfg, Path(tmp))
+            v = await download_isolated(source or url, cfg, Path(tmp), origin=classify(url))
             self._stage("caption", 30)
             if post is not None:
                 caption = await self.post_caption(post, url, label, CAPTION_LIMIT)
@@ -557,6 +561,9 @@ class TeleView:
             await self.send_video(message, url, label, source=post.videos[0].url, post=post)
             return
 
+        cfg = self.cfg.for_chat(message.chat.id)
+        origin = classify(url)
+        proxy = platform_proxy(cfg, origin)
         caption = await self.post_caption(post, url, label, CAPTION_LIMIT)
         if post.videos:
             with contextlib.suppress(TelegramAPIError, TimeoutError):
@@ -569,16 +576,25 @@ class TeleView:
             failures = []
             for i, m in enumerate(post.media[:10]):
                 if m.kind == "photo":
-                    items.append(InputMediaPhoto(media=m.url))
+                    if proxy:
+                        try:
+                            self._stage("photo", 35)
+                            path = await download_photo(origin, proxy, m.url, Path(tmp) / f"photo-{i}")
+                        except video.VideoError as e:
+                            failures.append(e)
+                            skipped += 1
+                            continue
+                        items.append(InputMediaPhoto(media=FSInputFile(path)))
+                    else:
+                        items.append(InputMediaPhoto(media=m.url))
                     continue
                 if video_count >= self.cfg.max_album_videos:
                     skipped += 1
                     continue
                 video_count += 1
                 try:
-                    cfg = self.cfg.for_chat(message.chat.id)
                     self._stage("media", cfg.media_job_timeout_seconds)
-                    v = await download_isolated(m.url, cfg, Path(tmp) / str(i))
+                    v = await download_isolated(m.url, cfg, Path(tmp) / str(i), origin=origin)
                 except video.VideoError as e:
                     # one bad item shouldn't sink the rest of the album
                     log.info("event=album.video_skipped job=%s platform=%s reason=%s upstream_status=%s",

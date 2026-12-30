@@ -8,8 +8,8 @@ from .safe_http import request_json, allowed_media, array, obj, string
 TIKWM_API = "https://www.tikwm.com/api/"
 
 
-async def fetch(url: str) -> Post | None:
-    async with httpx.AsyncClient(timeout=20, follow_redirects=False, trust_env=False) as client:
+async def fetch(url: str, *, proxy: str | None = None) -> Post | None:
+    async with httpx.AsyncClient(timeout=20, follow_redirects=False, trust_env=False, proxy=proxy) as client:
         body = await request_json(client, TIKWM_API, ("tikwm.com",), method="POST",
                                   data={"url": url, "hd": "0"})
     body = obj(body)

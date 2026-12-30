@@ -29,6 +29,13 @@ class WebCatalogTests(unittest.TestCase):
             self.assertTrue(url.startswith(web.DOWNLOAD + "?"))
         self.assertEqual(web.published_endpoints(data, "JP"), [])
 
+    def test_singapore_isolated_from_vietnam(self):
+        data = html(row("Vietnam"), row("Singapore", "9.9.9.9"), row("Singapore-ish", "1.1.1.1"))
+        self.assertEqual([x[0] for x in web.published_endpoints(data, "SG")],
+                         ["9.9.9.9:1194/udp", "9.9.9.9:443/tcp"])
+        self.assertEqual([x[0] for x in web.published_endpoints(data, "VN")],
+                         ["8.8.8.8:1194/udp", "8.8.8.8:443/tcp"])
+
     def test_external_unknown_and_duplicate_fields_rejected(self):
         for link in [
             "https://bad.example/en/do_openvpn.aspx?hid=1&ip=8.8.8.8&sid=2&tcp=443",

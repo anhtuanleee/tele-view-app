@@ -30,12 +30,12 @@ class _OpenGraph(HTMLParser):
             self.tags[key] = a["content"]
 
 
-async def fetch(url: str) -> Post | None:
+async def fetch(url: str, *, proxy: str | None = None) -> Post | None:
     kind = classify(url)
     if kind not in ("facebook", "instagram", "reddit"):
         return None
     async with httpx.AsyncClient(timeout=15, follow_redirects=False, trust_env=False,
-                                 headers={"User-Agent": CRAWLER_UA}) as client:
+                                 proxy=proxy, headers={"User-Agent": CRAWLER_UA}) as client:
         result = await request_bytes(client, url, PAGE_HOSTS[kind], timeout=25)
     if result is None:
         return None

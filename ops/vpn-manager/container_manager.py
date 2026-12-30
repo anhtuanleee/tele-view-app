@@ -325,7 +325,7 @@ def tick(country, state, now):
     sources = {ep: "csv" for ep, _ in options}
 
     def fallback():
-        if country == "VN" and os.getenv("VPN_MANAGER_WEB_FALLBACK", "true").lower() == "true":
+        if country in {"VN", "SG"} and os.getenv("VPN_MANAGER_WEB_FALLBACK", "true").lower() == "true":
             log.info("event=catalog_fallback source=official_web")
             skip = excluded | seen | set(state["probe_failures"])
             offset = state["web_offset"]

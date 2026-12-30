@@ -120,8 +120,10 @@ class ChallengeDispatch(unittest.IsolatedAsyncioTestCase):
         self.app.cfg.tiktok_proxy = "http://vpngate:8888"
         url = "https://www.tiktok.com/@test/video/123"
         self.app.send_video.side_effect = explain_error("no video formats found")
-        with self.assertRaises(video.VideoError):
-            await self.app.send_social(self.message, url, "tiktok")
+        with patch("tele_view.verify_gateway", AsyncMock()) as verify:
+            with self.assertRaises(video.VideoError):
+                await self.app.send_social(self.message, url, "tiktok")
+        verify.assert_awaited_once_with("tiktok", self.app.cfg.tiktok_proxy)
         self.app.send_video.assert_awaited_once()
         self.app.fetch_post.assert_not_awaited()
 
@@ -141,3 +143,24 @@ class ChallengeDispatch(unittest.IsolatedAsyncioTestCase):
         self.app.send_video.assert_awaited_once()
         self.app.fetch_post.assert_not_awaited()
         self.app.send_public_preview.assert_not_awaited()
+
+    async def test_reddit_wrong_country_stops_before_download(self):
+        self.app.cfg.reddit_proxy = "http://vpngate-sg:8888"
+        with patch("tele_view.verify_gateway", AsyncMock(side_effect=video.VideoError(
+                "wrong country", code="proxy_unavailable"))) as verify:
+            with self.assertRaises(video.VideoError):
+                await self.app.send_social(self.message, "https://www.reddit.com/r/test/comments/abc123/", "reddit")
+        verify.assert_awaited_once_with("reddit", self.app.cfg.reddit_proxy)
+        self.app.send_video.assert_not_awaited()
+        self.app.fetch_post.assert_not_awaited()
+
+    async def test_reddit_preview_retains_sg_proxy(self):
+        self.app.cfg.reddit_proxy = "http://vpngate-sg:8888"
+        url = "https://www.reddit.com/r/test/comments/abc123/"
+        self.app.send_video.side_effect = video.VideoError("no video", no_video=True)
+        self.app.fetch_post.return_value = Post(text="Public")
+        self.app.send_post = AsyncMock()
+        with patch("tele_view.verify_gateway", AsyncMock()):
+            await self.app.send_social(self.message, url, "reddit")
+        self.app.fetch_post.assert_awaited_once_with("reddit", url, proxy=self.app.cfg.reddit_proxy)
+        self.app.send_post.assert_awaited_once()
