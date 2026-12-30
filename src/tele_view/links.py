@@ -102,6 +102,23 @@ def normalize_url(url: str) -> str:
     return url
 
 
+def reddit_share_link(url: str) -> str | None:
+    """Return only a clean public-post URL, never a signed or session query."""
+    if not safe_url(url):
+        return None
+    normalized = normalize_url(url)
+    parsed = urlparse(normalized)
+    if (parsed.scheme == "https" and parsed.hostname == "www.reddit.com"
+            and not parsed.query and not parsed.fragment
+            and REDDIT_POST_PATH.fullmatch(parsed.path)):
+        return normalized
+    if (parsed.scheme == "https" and parsed.hostname == "redd.it"
+            and not parsed.query and not parsed.fragment
+            and re.fullmatch(r"/[A-Za-z0-9]{1,16}/?", parsed.path)):
+        return f"https://redd.it/{parsed.path.strip('/').lower()}"
+    return None
+
+
 def classify(url: str) -> str | None:
     """Return a platform key from VIDEO_PLATFORMS, or None for links that aren't from a social platform."""
     host = _host(url)

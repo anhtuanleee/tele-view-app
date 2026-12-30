@@ -75,3 +75,35 @@ class RetryDispatchTests(unittest.IsolatedAsyncioTestCase):
             await self.app.handle(self.message)
         self.assertEqual(len(self.app.retries), 0)
         self.assertEqual(self.app.send_social.await_count, 1)
+
+
+    async def test_reddit_403_returns_persistent_source_not_upload_or_preview(self):
+        self.app.send_social.side_effect = VideoError("authentication required", blocked=True,
+                                                    code="reddit_auth_required", http_status=403)
+        with patch("tele_view.extract_urls", return_value=[URL]), self.assertLogs("tele_view", "INFO") as logs:
+            await self.app.handle(self.message)
+        self.assertEqual(self.app.failed, 1)
+        self.assertEqual(self.app.succeeded, 0)
+        self.assertEqual(len(self.app.retries), 0)
+        self.app._notify_failure.assert_not_awaited()
+        notice = self.message.reply.await_args
+        self.assertIn("Mở bài Reddit gốc", notice.args[0])
+        self.assertIn(URL.lower(), notice.args[0].lower())
+        self.assertTrue(notice.kwargs["link_preview_options"].is_disabled)
+        self.assertTrue(any("event=reddit.link_only" in line for line in logs.output))
+        self.assertFalse(self.app.cleanups)
+
+    async def test_reddit_nonblocked_media_failure_allows_normal_link_preview(self):
+        self.app.send_social.side_effect = VideoError("no formats", code="no_formats")
+        with patch("tele_view.extract_urls", return_value=[URL]):
+            await self.app.handle(self.message)
+        self.assertEqual(self.app.failed, 1)
+        self.assertEqual(self.app.succeeded, 0)
+        self.assertFalse(self.message.reply.await_args.kwargs["link_preview_options"].is_disabled)
+
+    async def test_reddit_secret_url_not_resent(self):
+        self.app.send_social.side_effect = VideoError("denied", blocked=True, code="reddit_access_denied")
+        with patch("tele_view.extract_urls", return_value=[URL + "?private_token=secret"]):
+            await self.app.handle(self.message)
+        self.app._notify_failure.assert_awaited_once()
+        self.assertNotIn("secret", self.app._notify_failure.await_args.args[1])

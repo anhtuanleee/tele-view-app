@@ -52,6 +52,7 @@ class _YdlLogger:
         self.challenge = None
         self.last_extractor = "none"
         self.last_warning = "none"
+        self.reddit_gate_statuses = set()
 
     def debug(self, msg: str) -> None:
         # Track the last recognized extractor, without logging raw debug text.
@@ -65,6 +66,8 @@ class _YdlLogger:
         error = _explain(msg, platform=self.platform)
         detail, extractor, _ = extractor_diagnostics(msg)
         self.last_warning = detail
+        if self.platform == "reddit" and error.code in REDDIT_GATE_CODES and error.http_status in (401, 403):
+            self.reddit_gate_statuses.add(error.http_status)
         if extractor != "none":
             self.last_extractor = extractor
         lowered = msg.lower()
@@ -359,6 +362,11 @@ def download(url: str, cfg: Config, workdir: Path, *, origin: str | None = None)
         error.extractor = extractor if extractor != "none" else opts["logger"].last_extractor
         error.target_kind = target
         error.warning_detail = opts["logger"].last_warning
+        # Authentication failures may be reported after a specific HTTP warning.
+        # Preserve only an unambiguous matching Reddit gate status.
+        statuses = opts["logger"].reddit_gate_statuses
+        if platform == "reddit" and error.code in REDDIT_GATE_CODES and error.http_status is None and len(statuses) == 1:
+            error.http_status = next(iter(statuses))
         log.warning("event=%s job=%s platform=%s route=%s reason=%s detail=%s extractor=%s "
                     "target_kind=%s warning_detail=%s upstream_status=%s http_status=%s elapsed_s=%.2f",
                     "download.failed" if download_started else "extract.failed",
